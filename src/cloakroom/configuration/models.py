@@ -1,9 +1,9 @@
 """Validated schemas for settings and the documented YAML files."""
 
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, Literal, Self
-from unicodedata import normalize
 
 from pydantic import (
     BaseModel,
@@ -18,7 +18,9 @@ from pydantic import (
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from cloakroom.contracts import EffectClass
+from cloakroom.errors import VaultError
 from cloakroom.observability import LogLevel
+from cloakroom.vault.identity import normalize_entity
 
 
 def _require_non_blank(value: object) -> object:
@@ -134,10 +136,25 @@ class GazetteerAlias(_YamlModel):
     variants: list[NonBlank] = Field(min_length=1, repr=False, exclude=True)
 
 
-def _alias_key(entity: Entity, value: str) -> tuple[Entity, str]:
-    if entity != "SECRET":
-        value = normalize("NFKC", normalize("NFKC", value).casefold())
-    return entity, value
+def alias_bindings(aliases: Sequence[GazetteerAlias]) -> dict[tuple[Entity, str], str]:
+    """Index typed aliases and reject identities with competing canonical owners."""
+    owners: dict[tuple[Entity, str], str] = {}
+    groups: set[tuple[Entity, str]] = set()
+    try:
+        for group in aliases:
+            canonical = normalize_entity(group.entity, group.canonical)
+            key = (group.entity, canonical)
+            if key in groups:
+                raise ValueError("duplicate canonical alias group")
+            groups.add(key)
+            for value in (group.canonical, *group.variants):
+                spelling = group.entity, normalize_entity(group.entity, value)
+                if owners.setdefault(spelling, canonical) != canonical:
+                    raise ValueError("conflicting alias assignments")
+        return owners
+    except VaultError:
+        pass
+    raise ValueError("invalid typed alias") from None
 
 
 class Gazetteer(_YamlModel):
@@ -150,17 +167,7 @@ class Gazetteer(_YamlModel):
 
     @model_validator(mode="after")
     def _check_alias_conflicts(self) -> Self:
-        owners: dict[tuple[Entity, str], tuple[Entity, str]] = {}
-        groups: set[tuple[Entity, str]] = set()
-        for alias in self.aliases:
-            canonical = _alias_key(alias.entity, alias.canonical)
-            if canonical in groups:
-                raise ValueError("duplicate canonical alias group")
-            groups.add(canonical)
-            for value in (alias.canonical, *alias.variants):
-                spelling = _alias_key(alias.entity, value)
-                if owners.setdefault(spelling, canonical) != canonical:
-                    raise ValueError("conflicting alias assignments")
+        alias_bindings(self.aliases)
         return self
 
 

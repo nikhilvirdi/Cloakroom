@@ -14,6 +14,8 @@ dependencies = [
     "fastapi>=0.115,<1",
     "uvicorn>=0.34,<1",
     "cryptography>=50,<51",
+    "keyring>=25.7,<26",
+    "pywin32>=312; sys_platform == 'win32'",
     "rank-bm25>=0.2,<1",
     "ahocorasick-rs>=1.0.4,<2",
 ]

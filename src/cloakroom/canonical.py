@@ -64,26 +64,42 @@ def _render(value: object, depth: int) -> str:
     raise ValueError("Value has no lossless JSON representation.")
 
 
-def canonical_object(document: object) -> bytes:
-    """Freeze an object as canonical JSON, preserving number lexemes from wire input."""
+def parse_lossless_json(document: bytes) -> object:
+    """Parse JSON without rounding numeric values or accepting duplicate members."""
     try:
-        if type(document) is str:
-            document = document.encode("utf-8")
-        if type(document) is bytes:
-            if len(document) > _MAX_DOCUMENT:
-                raise ValueError("JSON size limit exceeded.")
-            document = json.loads(
+        if type(document) is bytes and len(document) <= _MAX_DOCUMENT:
+            return json.loads(
                 document.decode("utf-8"),
                 parse_int=_Number,
                 parse_float=_Number,
                 parse_constant=_reject_constant,
                 object_pairs_hook=_unique_members,
             )
-        if type(document) is not dict:
-            raise ValueError("JSON object required.")
-        result = _render(document, 0).encode("utf-8")
+    except (ValueError, RecursionError):
+        pass
+    raise PolicyError() from None
+
+
+def render_lossless_json(value: object) -> bytes:
+    """Encode a parsed JSON value without changing its numeric lexemes."""
+    try:
+        result = _render(value, 0).encode("utf-8")
         if len(result) <= _MAX_DOCUMENT:
             return result
     except (ValueError, RecursionError, RuntimeError, KeyError):
+        pass
+    raise PolicyError() from None
+
+
+def canonical_object(document: object) -> bytes:
+    """Freeze an object as canonical JSON, preserving number lexemes from wire input."""
+    try:
+        if type(document) is str:
+            document = document.encode("utf-8")
+        if type(document) is bytes:
+            document = parse_lossless_json(document)
+        if type(document) is dict:
+            return render_lossless_json(document)
+    except UnicodeError:
         pass
     raise PolicyError() from None

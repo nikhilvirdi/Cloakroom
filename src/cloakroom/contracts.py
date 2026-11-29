@@ -198,19 +198,31 @@ class CloakedEntity:
 class Restored(_OpaqueRecord):
     """Private canonical argument bytes after restoration and before dispatch checks."""
 
-    __slots__ = ("contains_identifier_tier", "restored_arguments", "used_placeholders")
+    __slots__ = (
+        "contains_identifier_tier",
+        "restored_arguments",
+        "used_placeholders",
+        "vault_generation_id",
+    )
 
     contains_identifier_tier: bool
     restored_arguments: bytes
     used_placeholders: tuple[CloakedEntity, ...]
+    vault_generation_id: str | None
 
     def __init__(
         self,
         restored_arguments: dict[str, Any] | str | bytes,
         used_placeholders: Sequence[CloakedEntity],
         contains_identifier_tier: bool,
+        *,
+        vault_generation_id: str | None = None,
     ) -> None:
-        if hasattr(self, "restored_arguments") or type(contains_identifier_tier) is not bool:
+        if (
+            hasattr(self, "restored_arguments")
+            or type(contains_identifier_tier) is not bool
+            or (vault_generation_id is not None and type(vault_generation_id) is not str)
+        ):
             raise GatewayError() from None
         try:
             arguments = canonical_object(restored_arguments)
@@ -219,6 +231,7 @@ class Restored(_OpaqueRecord):
         else:
             object.__setattr__(self, "used_placeholders", tuple(used_placeholders))
             object.__setattr__(self, "contains_identifier_tier", contains_identifier_tier)
+            object.__setattr__(self, "vault_generation_id", vault_generation_id)
             object.__setattr__(self, "restored_arguments", arguments)
             return
         raise GatewayError() from None

@@ -156,7 +156,7 @@ extra:
 | `contacts.source` | Local contacts file used to build the gazetteer |
 | `extra` | Additional values and their entity types |
 
-The gateway uses Aho-Corasick matching to find known values in strings returned by downstream servers. Configure explicit typed alias groups under `aliases`. Each group declares an entity, a canonical value, and at least one variant. Duplicate canonical groups and ambiguous assignments within an entity type fail validation. Validation compares Unicode-normalised, case-folded forms and preserves case-sensitive `SECRET` values.
+The gateway uses Aho-Corasick matching to find known values in strings returned by downstream servers. Configure explicit typed alias groups under `aliases`. Each group declares an entity, a canonical value, and at least one variant. Duplicate canonical groups and ambiguous assignments within an entity type fail validation. Validation uses the vault's type-specific comparison rules. Secret values remain case-sensitive and distinct secret spellings keep separate restore records.
 
 ```yaml
 aliases:
