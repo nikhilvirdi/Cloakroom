@@ -1,5 +1,6 @@
 """Exercise both installed command entry points in separate processes."""
 
+import json
 import os
 import subprocess
 import sys
@@ -71,3 +72,25 @@ def test_check_config_reports_missing_files_on_stderr(tmp_path: Path) -> None:
     assert '"event": "configuration.failed"' in result.stderr
     assert "servers.yaml: Required configuration file is missing." in result.stderr
     assert "sensitive-path-fixture" not in result.stderr
+
+
+@pytest.mark.parametrize("directory", ["synthetic-private-missing", "   "])
+@pytest.mark.parametrize("threshold", ["CRITICAL", "ERROR"])
+def test_config_failure_respects_bootstrap_diagnostic_threshold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, directory: str, threshold: str
+) -> None:
+    monkeypatch.setenv("CLOAKROOM_CONFIG_DIR", directory)
+    monkeypatch.setenv("CLOAKROOM_LOG_LEVEL", threshold)
+    result = run_cli(tmp_path, "check-config")
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert "synthetic-private" not in result.stderr
+    records = [json.loads(line) for line in result.stderr.splitlines() if line.startswith("{")]
+    if threshold == "CRITICAL":
+        assert records == []
+    else:
+        assert len(records) == 1
+        assert records[0]["severity"] == "ERROR"
+        assert records[0]["event"] == "configuration.failed"
+        assert records[0]["reason"] == ("missing" if directory.strip() else "settings")
+    assert any(line.startswith("cloakroom: ") for line in result.stderr.splitlines())

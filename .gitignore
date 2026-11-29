@@ -66,3 +66,5 @@ runtime/
 .idea/
 .DS_Store
 Thumbs.db
+
+FINDINGS.md

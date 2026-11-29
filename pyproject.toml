@@ -13,9 +13,9 @@ dependencies = [
     "mcp>=2.0,<3",
     "fastapi>=0.115,<1",
     "uvicorn>=0.34,<1",
-    "cryptography>=44.0,<45",
+    "cryptography>=50,<51",
     "rank-bm25>=0.2,<1",
-    "ahocorasick-rs>=0.22,<1",
+    "ahocorasick-rs>=1.0.4,<2",
 ]
 
 [project.urls]

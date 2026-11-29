@@ -12,6 +12,7 @@ from yaml.nodes import MappingNode
 from cloakroom.configuration.models import (
     Configuration,
     Gazetteer,
+    LoggingSettings,
     PrivacyPolicy,
     Servers,
     Settings,
@@ -38,21 +39,38 @@ class _UniqueKeyLoader(yaml.SafeLoader):
 
 def _load_file(directory: Path, file: ConfigFile, model: type[_Model]) -> _Model:
     try:
-        contents = (directory / file).read_text(encoding="utf-8")
+        path = (directory / file).resolve(strict=True)
+        if path.parent != directory or not path.is_file():
+            raise OSError("Expected a regular file inside the selected directory.")
+        contents = path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        raise ConfigurationError(ConfigProblem.MISSING, file) from None
-    except (OSError, UnicodeError, ValueError):
-        raise ConfigurationError(ConfigProblem.UNREADABLE, file) from None
+        problem = ConfigProblem.MISSING
+    except (OSError, RuntimeError, ValueError):
+        problem = ConfigProblem.UNREADABLE
+    else:
+        return _validate_document(contents, file, model)
+    raise ConfigurationError(problem, file) from None
 
+
+def _validate_document(contents: str, file: ConfigFile, model: type[_Model]) -> _Model:
     try:
         raw: object = yaml.load(contents, Loader=_UniqueKeyLoader)
-    except (yaml.YAMLError, TypeError, ValueError, RecursionError, OverflowError):
-        raise ConfigurationError(ConfigProblem.YAML, file) from None
-
-    try:
         return model.model_validate(raw)
     except ValidationError:
-        raise ConfigurationError(ConfigProblem.SCHEMA, file) from None
+        problem = ConfigProblem.SCHEMA
+    except (yaml.YAMLError, TypeError, ValueError, RecursionError, OverflowError):
+        problem = ConfigProblem.YAML
+    # Parser and validator exceptions retain the private document.
+    raise ConfigurationError(problem, file) from None
+
+
+def load_log_level() -> LogLevel:
+    """Validate the diagnostic threshold before opening or validating YAML files."""
+    try:
+        return LoggingSettings().log_level
+    except (SettingsError, ValidationError):
+        pass
+    raise ConfigurationError(ConfigProblem.SETTINGS) from None
 
 
 def load_configuration(
@@ -73,7 +91,13 @@ def load_configuration(
     try:
         settings = Settings(**overrides)
     except (SettingsError, ValidationError):
-        raise ConfigurationError(ConfigProblem.SETTINGS) from None
+        pass
+    else:
+        return _load_selected_configuration(settings)
+    raise ConfigurationError(ConfigProblem.SETTINGS) from None
+
+
+def _load_selected_configuration(settings: Settings) -> Configuration:
 
     if settings.config_dir is None:
         return Configuration(settings=settings)
@@ -81,11 +105,16 @@ def load_configuration(
     try:
         directory = settings.config_dir.expanduser().resolve()
     except (OSError, RuntimeError, ValueError):
-        raise ConfigurationError(ConfigProblem.DIRECTORY) from None
-
-    return Configuration(
-        settings=settings,
-        servers=_load_file(directory, ConfigFile.SERVERS, Servers),
-        privacy_policy=_load_file(directory, ConfigFile.PRIVACY_POLICY, PrivacyPolicy),
-        gazetteer=_load_file(directory, ConfigFile.GAZETTEER, Gazetteer),
-    )
+        pass
+    else:
+        servers = _load_file(directory, ConfigFile.SERVERS, Servers)
+        privacy = _load_file(directory, ConfigFile.PRIVACY_POLICY, PrivacyPolicy)
+        if privacy.field_policy.keys() - servers.servers.keys():
+            raise ConfigurationError(ConfigProblem.SCHEMA, ConfigFile.PRIVACY_POLICY)
+        return Configuration(
+            settings=settings,
+            servers=servers,
+            privacy_policy=privacy,
+            gazetteer=_load_file(directory, ConfigFile.GAZETTEER, Gazetteer),
+        )
+    raise ConfigurationError(ConfigProblem.DIRECTORY) from None

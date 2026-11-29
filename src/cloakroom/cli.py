@@ -1,22 +1,28 @@
 """Cloakroom's configuration and package command-line entry point."""
 
 import argparse
-import sys
 from collections.abc import Sequence
 from importlib.metadata import version
 from pathlib import Path
 from typing import NoReturn
 
-from cloakroom.configuration import load_configuration
+from cloakroom.configuration import load_configuration, load_log_level
 from cloakroom.errors import CloakroomError, ConfigurationError
-from cloakroom.observability import Event, LogLevel, configure_logging, log_event
+from cloakroom.observability import (
+    Event,
+    LogLevel,
+    configure_logging,
+    log_event,
+    report_configuration_error,
+    report_invalid_arguments,
+)
 
 
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
         # Arguments can contain private filesystem paths.
-        self.print_usage(sys.stderr)
-        self.exit(2, "cloakroom: invalid arguments. Run cloakroom --help for usage.\n")
+        report_invalid_arguments(self.format_usage())
+        self.exit(2)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -39,15 +45,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.config_dir is not None and not args.config_dir.strip():
             check.error("empty configuration directory")
         directory = Path(args.config_dir) if args.config_dir is not None else None
-        configuration = load_configuration(config_dir=directory)
+        level = load_log_level()
+        configure_logging(level)
+        load_configuration(config_dir=directory, log_level=level)
     except ConfigurationError as error:
         log_event(logger, LogLevel.ERROR, Event.CONFIGURATION_FAILED, configuration_error=error)
-        print(f"cloakroom: {error}", file=sys.stderr)
+        report_configuration_error(error)
         return 1
     except CloakroomError:
         log_event(logger, LogLevel.ERROR, Event.APPLICATION_FAILED)
         return 1
 
-    configure_logging(configuration.settings.log_level)
     log_event(logger, LogLevel.INFO, Event.CONFIGURATION_VALIDATED)
     return 0

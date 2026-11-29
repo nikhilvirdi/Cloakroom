@@ -6,6 +6,7 @@ from shutil import copyfile
 import pytest
 
 from cloakroom.configuration import load_configuration
+from cloakroom.contracts import EffectClass
 from cloakroom.errors import ConfigFile, ConfigProblem, ConfigurationError
 from cloakroom.observability import LogLevel
 
@@ -39,6 +40,8 @@ def test_secure_defaults_do_not_scan_cwd(tmp_path: Path, monkeypatch: pytest.Mon
     assert config.settings.log_level is LogLevel.WARNING
     assert config.servers.servers == {}
     assert config.gazetteer.extra == []
+    assert config.gazetteer.aliases == []
+    assert config.privacy_policy.field_policy == {}
     assert config.privacy_policy.tiers.model_dump() == {
         "identifiers": "mask",
         "contextual": "mask",
@@ -71,6 +74,45 @@ def test_environment_and_explicit_precedence(
             ConfigProblem.SCHEMA,
         ),
         (ConfigFile.PRIVACY_POLICY, "tiers: {identifiers: allow}", ConfigProblem.SCHEMA),
+        (ConfigFile.PRIVACY_POLICY, "tiers: {identifiers: pass}", ConfigProblem.SCHEMA),
+        (
+            ConfigFile.SERVERS,
+            "servers: {example: {command: demo, args: [57]}}",
+            ConfigProblem.SCHEMA,
+        ),
+        (
+            ConfigFile.PRIVACY_POLICY,
+            "field_policy: {missing_server: {secret_field: ACCT}}",
+            ConfigProblem.SCHEMA,
+        ),
+        (
+            ConfigFile.PRIVACY_POLICY,
+            "field_policy: {documents: {private_field: UNKNOWN}}",
+            ConfigProblem.SCHEMA,
+        ),
+        (
+            ConfigFile.GAZETTEER,
+            """
+aliases:
+  - {entity: PERSON, canonical: Alice, variants: ['\uff21\uff22\uff23']}
+  - {entity: PERSON, canonical: Barbara, variants: ['abc']}
+""",
+            ConfigProblem.SCHEMA,
+        ),
+        (
+            ConfigFile.GAZETTEER,
+            "aliases: [{entity: PERSON, canonical: Alice, variants: []}]",
+            ConfigProblem.SCHEMA,
+        ),
+        (
+            ConfigFile.GAZETTEER,
+            """
+aliases:
+  - {entity: PERSON, canonical: Alice, variants: [first]}
+  - {entity: PERSON, canonical: ALICE, variants: [second]}
+""",
+            ConfigProblem.SCHEMA,
+        ),
         (
             ConfigFile.PRIVACY_POLICY,
             "detectors: {custom: [{name: sample, entity: MED_ID, pattern: '['}]}",
@@ -114,3 +156,80 @@ def test_invalid_environment_is_rejected(
     with pytest.raises(ConfigurationError) as failure:
         load_configuration()
     assert failure.value.problem is ConfigProblem.SETTINGS
+
+
+def test_policy_uses_shared_effects_and_private_fields_remain_local(config_dir: Path) -> None:
+    (config_dir / ConfigFile.SERVERS).write_text(
+        """
+servers:
+  synthetic-private-server:
+    command: synthetic-private-command
+    args: ["synthetic-private-argument"]
+    effects:
+      synthetic-private-tool: external
+""",
+        encoding="utf-8",
+    )
+    (config_dir / ConfigFile.PRIVACY_POLICY).write_text(
+        """
+tiers:
+  contextual: pass
+  analytical: mask
+field_policy:
+  synthetic-private-server:
+    synthetic-private-field: ACCT
+    balance: AMOUNT
+""",
+        encoding="utf-8",
+    )
+    (config_dir / ConfigFile.GAZETTEER).write_text(
+        """
+aliases:
+  - entity: PERSON
+    canonical: synthetic-private-person
+    variants: [synthetic-private-alias]
+  - entity: ORG
+    canonical: synthetic-org
+    variants: [synthetic-private-alias]
+  - entity: SECRET
+    canonical: Case-Sensitive
+    variants: [synthetic-private-token]
+  - entity: SECRET
+    canonical: case-sensitive
+    variants: [another-private-token]
+""",
+        encoding="utf-8",
+    )
+    config = load_configuration(config_dir=config_dir)
+    server = config.servers.servers["synthetic-private-server"]
+    assert server.effects["synthetic-private-tool"] is EffectClass.EXTERNAL
+    assert config.privacy_policy.field_policy["synthetic-private-server"] == {
+        "synthetic-private-field": "ACCT",
+        "balance": "AMOUNT",
+    }
+    assert config.privacy_policy.tiers.identifiers == "mask"
+    assert config.privacy_policy.tiers.contextual == "pass"
+    assert config.privacy_policy.tiers.analytical == "mask"
+
+    alias = config.gazetteer.aliases[0]
+    assert alias.variants == ["synthetic-private-alias"]
+    for model in (config, config.settings, server, config.gazetteer, alias, config.privacy_policy):
+        assert "synthetic-private-" not in repr(model) + model.model_dump_json()
+    assert str(config_dir) not in config.settings.model_dump_json()
+
+
+def test_configuration_file_cannot_escape_the_selected_directory(config_dir: Path) -> None:
+    target = config_dir.parent / f"{config_dir.name}-synthetic-private-target.yaml"
+    target.write_text("extra: [{value: synthetic-private-file, entity: PERSON}]", encoding="utf-8")
+    original = config_dir / ConfigFile.GAZETTEER
+    original.unlink()
+    try:
+        original.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("Creating a symbolic link requires OS support and permissions")
+    with pytest.raises(ConfigurationError) as failure:
+        load_configuration(config_dir=config_dir)
+    assert failure.value.file is ConfigFile.GAZETTEER
+    assert failure.value.problem is ConfigProblem.UNREADABLE
+    assert failure.value.__context__ is None
+    assert "synthetic-private" not in str(failure.value)

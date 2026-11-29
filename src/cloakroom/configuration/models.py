@@ -2,18 +2,22 @@
 
 import re
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
+from unicodedata import normalize
 
 from pydantic import (
     BaseModel,
     BeforeValidator,
     ConfigDict,
     Field,
+    StrictStr,
     StringConstraints,
     field_validator,
+    model_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from cloakroom.contracts import EffectClass
 from cloakroom.observability import LogLevel
 
 
@@ -24,48 +28,68 @@ def _require_non_blank(value: object) -> object:
 
 
 NonBlank = Annotated[str, StringConstraints(strict=True), BeforeValidator(_require_non_blank)]
-Effect = Literal["read", "local_write", "external", "unknown"]
 Setting = Literal["mask", "pass"]
-Entity = Literal["PERSON", "ORG", "EMAIL", "PHONE", "ACCT", "GOVID", "MED_ID", "ADDR", "SECRET"]
+Entity = Literal[
+    "PERSON",
+    "ORG",
+    "EMAIL",
+    "PHONE",
+    "ACCT",
+    "GOVID",
+    "MED_ID",
+    "ADDR",
+    "SECRET",
+    "AMOUNT",
+    "DATE",
+    "QUANTITY",
+]
 
 
 class _YamlModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True, frozen=True)
 
 
-class Settings(BaseSettings):
-    """Process settings. Explicit values override the environment and defaults."""
+class LoggingSettings(BaseSettings):
+    """Read the diagnostic threshold independently of path validation."""
 
     model_config = SettingsConfigDict(
         env_prefix="CLOAKROOM_", env_file=None, hide_input_in_errors=True
     )
-    config_dir: Annotated[Path, BeforeValidator(_require_non_blank)] | None = Field(
-        default=None, repr=False
-    )
+
     log_level: LogLevel = LogLevel.WARNING
 
 
+class Settings(LoggingSettings):
+    """Process settings. Explicit values override the environment and defaults."""
+
+    config_dir: Annotated[Path, BeforeValidator(_require_non_blank)] | None = Field(
+        default=None, repr=False, exclude=True
+    )
+
+
 class Server(_YamlModel):
-    command: NonBlank = Field(repr=False)
-    args: list[str] = Field(default_factory=list, repr=False)
-    effects: dict[NonBlank, Effect] = Field(default_factory=dict, repr=False)
+    command: NonBlank = Field(repr=False, exclude=True)
+    args: list[StrictStr] = Field(default_factory=list, repr=False, exclude=True)
+    effects: dict[NonBlank, EffectClass] = Field(default_factory=dict, repr=False, exclude=True)
 
 
 class Servers(_YamlModel):
-    servers: dict[NonBlank, Server] = Field(default_factory=dict, repr=False)
-    relations: dict[NonBlank, list[NonBlank]] = Field(default_factory=dict, repr=False)
+    servers: dict[NonBlank, Server] = Field(default_factory=dict, repr=False, exclude=True)
+    relations: dict[NonBlank, list[NonBlank]] = Field(
+        default_factory=dict, repr=False, exclude=True
+    )
 
 
 class Tiers(_YamlModel):
-    identifiers: Setting = "mask"
+    identifiers: Literal["mask"] = "mask"
     contextual: Setting = "mask"
     analytical: Setting = "pass"
 
 
 class Detector(_YamlModel):
-    name: NonBlank = Field(repr=False)
+    name: NonBlank = Field(repr=False, exclude=True)
     entity: Entity
-    pattern: NonBlank = Field(repr=False)
+    pattern: NonBlank = Field(repr=False, exclude=True)
 
     @field_validator("pattern")
     @classmethod
@@ -78,41 +102,72 @@ class Detector(_YamlModel):
 
 
 class Detectors(_YamlModel):
-    custom: list[Detector] = Field(default_factory=list, repr=False)
+    custom: list[Detector] = Field(default_factory=list, repr=False, exclude=True)
 
 
 class PrivacyPolicy(_YamlModel):
     tiers: Tiers = Field(default_factory=Tiers)
-    detectors: Detectors = Field(default_factory=Detectors, repr=False)
+    detectors: Detectors = Field(default_factory=Detectors, repr=False, exclude=True)
+    field_policy: dict[NonBlank, dict[NonBlank, Entity]] = Field(
+        default_factory=dict, repr=False, exclude=True
+    )
 
 
 class PersonalValues(_YamlModel):
-    names: list[NonBlank] = Field(default_factory=list, repr=False)
-    addresses: list[NonBlank] = Field(default_factory=list, repr=False)
-    employer: NonBlank | None = Field(default=None, repr=False)
+    names: list[NonBlank] = Field(default_factory=list, repr=False, exclude=True)
+    addresses: list[NonBlank] = Field(default_factory=list, repr=False, exclude=True)
+    employer: NonBlank | None = Field(default=None, repr=False, exclude=True)
 
 
 class Contacts(_YamlModel):
-    source: NonBlank = Field(repr=False)
+    source: NonBlank = Field(repr=False, exclude=True)
 
 
 class PrivateValue(_YamlModel):
-    value: NonBlank = Field(repr=False)
+    value: NonBlank = Field(repr=False, exclude=True)
     entity: Entity
+
+
+class GazetteerAlias(_YamlModel):
+    entity: Entity
+    canonical: NonBlank = Field(repr=False, exclude=True)
+    variants: list[NonBlank] = Field(min_length=1, repr=False, exclude=True)
+
+
+def _alias_key(entity: Entity, value: str) -> tuple[Entity, str]:
+    if entity != "SECRET":
+        value = normalize("NFKC", normalize("NFKC", value).casefold())
+    return entity, value
 
 
 class Gazetteer(_YamlModel):
     personal_values: PersonalValues = Field(
-        default_factory=PersonalValues, alias="self", repr=False
+        default_factory=PersonalValues, alias="self", repr=False, exclude=True
     )
-    contacts: Contacts | None = Field(default=None, repr=False)
-    extra: list[PrivateValue] = Field(default_factory=list, repr=False)
+    contacts: Contacts | None = Field(default=None, repr=False, exclude=True)
+    extra: list[PrivateValue] = Field(default_factory=list, repr=False, exclude=True)
+    aliases: list[GazetteerAlias] = Field(default_factory=list, repr=False, exclude=True)
+
+    @model_validator(mode="after")
+    def _check_alias_conflicts(self) -> Self:
+        owners: dict[tuple[Entity, str], tuple[Entity, str]] = {}
+        groups: set[tuple[Entity, str]] = set()
+        for alias in self.aliases:
+            canonical = _alias_key(alias.entity, alias.canonical)
+            if canonical in groups:
+                raise ValueError("duplicate canonical alias group")
+            groups.add(canonical)
+            for value in (alias.canonical, *alias.variants):
+                spelling = _alias_key(alias.entity, value)
+                if owners.setdefault(spelling, canonical) != canonical:
+                    raise ValueError("conflicting alias assignments")
+        return self
 
 
 class Configuration(BaseModel):
     """The complete validated configuration for one process."""
 
     settings: Settings
-    servers: Servers = Field(default_factory=Servers, repr=False)
+    servers: Servers = Field(default_factory=Servers, repr=False, exclude=True)
     privacy_policy: PrivacyPolicy = Field(default_factory=PrivacyPolicy)
-    gazetteer: Gazetteer = Field(default_factory=Gazetteer, repr=False)
+    gazetteer: Gazetteer = Field(default_factory=Gazetteer, repr=False, exclude=True)

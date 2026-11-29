@@ -57,7 +57,7 @@ class _SafeFormatter(logging.Formatter):
             "logger": record.name if record.name in _LOGGER_NAMES else _LOGGER,
             "event": event if isinstance(event, Event) else "diagnostic",
         }
-        if isinstance(event_id, UUID):
+        if type(event_id) is UUID:
             payload["event_id"] = str(event_id)
         if event is Event.CONFIGURATION_FAILED:
             if isinstance(config_file, ConfigFile):
@@ -73,9 +73,29 @@ class _StderrHandler(logging.Handler):
         self.setFormatter(_SafeFormatter())
 
     def emit(self, record: logging.LogRecord) -> None:
-        # The standard handler's error fallback can print raw messages and arguments.
-        sys.stderr.write(self.format(record) + "\n")
-        sys.stderr.flush()
+        _write_stderr(self.format(record) + "\n")
+
+
+def _write_stderr(message: str) -> None:
+    stream = sys.stderr
+    if stream is None:
+        return
+    try:
+        stream.write(message)
+        stream.flush()
+    except (OSError, ValueError):
+        # Logging's default error path can print the original message and arguments.
+        pass
+
+
+def report_configuration_error(error: ConfigurationError) -> None:
+    """Keep the operator diagnostic available independently of severity filtering."""
+    _write_stderr(f"cloakroom: {error}\n")
+
+
+def report_invalid_arguments(usage: str) -> None:
+    """Report CLI usage without interpolating the rejected arguments."""
+    _write_stderr(usage + "cloakroom: invalid arguments. Run cloakroom --help for usage.\n")
 
 
 def configure_logging(level: LogLevel = LogLevel.WARNING) -> logging.Logger:

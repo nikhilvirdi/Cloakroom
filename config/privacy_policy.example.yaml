@@ -2,6 +2,10 @@ tiers:
   identifiers: mask
   contextual: mask
   analytical: pass
+field_policy:
+  documents:
+    patient_name: PERSON
+    account_no: ACCT
 detectors:
   custom:
     - name: hospital_record

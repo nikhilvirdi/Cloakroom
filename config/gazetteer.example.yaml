@@ -8,3 +8,7 @@ contacts:
 extra:
   - value: "Example Hospital"
     entity: ORG
+aliases:
+  - entity: PERSON
+    canonical: "Demo Person"
+    variants: ["D. Person"]

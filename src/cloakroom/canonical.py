@@ -1,0 +1,89 @@
+"""Lossless canonical JSON for approval snapshots."""
+
+import json
+import re
+
+from cloakroom.errors import PolicyError
+
+_MAX_DOCUMENT = 1_048_576
+_MAX_DEPTH = 64
+_ESCAPE = re.compile(r'["\\\x00-\x1f]')
+
+
+class _Number:
+    __slots__ = ("lexeme",)
+
+    def __init__(self, lexeme: str) -> None:
+        self.lexeme = lexeme
+
+
+def _reject_constant(_value: str) -> None:
+    raise ValueError("Non-finite JSON number.")
+
+
+def _unique_members(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    members = dict(pairs)
+    if len(members) != len(pairs):
+        raise ValueError("Duplicate JSON member.")
+    return members
+
+
+def _escape_match(match: re.Match[str]) -> str:
+    char = match[0]
+    if char in ('"', "\\"):
+        return "\\" + char
+    return f"\\u{ord(char):04x}"
+
+
+def _string(value: str) -> str:
+    return '"' + _ESCAPE.sub(_escape_match, value) + '"'
+
+
+def _render(value: object, depth: int) -> str:
+    if depth > _MAX_DEPTH:
+        raise ValueError("JSON nesting limit exceeded.")
+    if type(value) is dict:
+        if any(type(key) is not str for key in value):
+            raise ValueError("JSON members require string keys.")
+        keys = sorted(value, key=lambda key: key.encode("utf-8"))
+        return "{" + ",".join(f"{_string(k)}:{_render(value[k], depth + 1)}" for k in keys) + "}"
+    if type(value) is list:
+        return "[" + ",".join(_render(item, depth + 1) for item in value) + "]"
+    if type(value) is str:
+        return _string(value)
+    if type(value) is _Number and re.fullmatch(
+        r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", value.lexeme
+    ):
+        return value.lexeme
+    if type(value) is int:
+        return str(value)
+    if type(value) is bool:
+        return "true" if value else "false"
+    if value is None:
+        return "null"
+    raise ValueError("Value has no lossless JSON representation.")
+
+
+def canonical_object(document: object) -> bytes:
+    """Freeze an object as canonical JSON, preserving number lexemes from wire input."""
+    try:
+        if type(document) is str:
+            document = document.encode("utf-8")
+        if type(document) is bytes:
+            if len(document) > _MAX_DOCUMENT:
+                raise ValueError("JSON size limit exceeded.")
+            document = json.loads(
+                document.decode("utf-8"),
+                parse_int=_Number,
+                parse_float=_Number,
+                parse_constant=_reject_constant,
+                object_pairs_hook=_unique_members,
+            )
+        if type(document) is not dict:
+            raise ValueError("JSON object required.")
+        result = _render(document, 0).encode("utf-8")
+        if len(result) <= _MAX_DOCUMENT:
+            return result
+    except (ValueError, RecursionError, RuntimeError, KeyError):
+        pass
+    raise PolicyError() from None

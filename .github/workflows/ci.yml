@@ -25,14 +25,34 @@ jobs:
           version: "0.13.9"
           python-version: ${{ matrix.python }}
       - run: uv sync --locked
+      - run: uv audit --locked
+      - run: uv run --locked pre-commit run detect-private-key --all-files
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
       - run: uv run --locked mypy src
-      - run: uv run --locked pytest
+      - run: uv run --locked mypy tests
+      - run: uv run --locked pytest -W error::ResourceWarning -W error::pytest.PytestUnraisableExceptionWarning
       - run: uv run --locked cloakroom --help
       - run: uv run --locked cloakroom --version
       - run: uv run --locked python -m cloakroom --help
-      - run: uv build
-      - name: Install and run the wheel in isolation
+      - run: uv run --locked cloakroom check-config
+      - name: Install and run the wheel with locked runtime dependencies
         shell: pwsh
-        run: uv run --isolated --no-project --with (Get-Item -Path dist/*.whl).FullName cloakroom --version
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $buildDir = Join-Path $env:RUNNER_TEMP 'cloakroom-build'
+          $wheelEnv = Join-Path $env:RUNNER_TEMP 'cloakroom-wheel-env'
+          $requirements = Join-Path $env:RUNNER_TEMP 'cloakroom-runtime.txt'
+          uv build --out-dir $buildDir
+          uv export --locked --no-dev --no-emit-project --output-file $requirements | Out-Null
+          uv venv --python '${{ matrix.python }}' $wheelEnv
+          $python = Join-Path $wheelEnv $(if ($IsWindows) { 'Scripts/python.exe' } else { 'bin/python' })
+          $cloakroom = Join-Path $wheelEnv $(if ($IsWindows) { 'Scripts/cloakroom.exe' } else { 'bin/cloakroom' })
+          $wheel = (Get-Item -Path "$buildDir/*.whl").FullName
+          uv pip sync --require-hashes --python $python $requirements
+          uv pip install --no-deps --python $python $wheel
+          uv pip check --python $python
+          & $python -c "from importlib.resources import files; assert files('cloakroom').joinpath('py.typed').is_file()"
+          & $cloakroom --version
+          & $python -m cloakroom check-config

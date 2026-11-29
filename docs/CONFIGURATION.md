@@ -22,7 +22,7 @@ Example configuration files may be distributed with the project. The user's actu
 
 The loader uses explicit CLI or Python arguments first, then the process environment, then defaults. A selected directory must contain all three unsuffixed YAML files. Relative directory paths are evaluated from the working directory, and `~` expands to the user's home directory. With no directory selected, the loader uses an empty server catalog and gazetteer. Identifiers and contextual values default to `mask` and analytical values to `pass`.
 
-Only the selected directory is read. The loader does not search the working directory or home directory, load `.env` automatically, follow contact sources, start server commands or apply privacy rules. YAML uses safe tags and unique keys. Unknown fields and invalid values are rejected. Diagnostics identify the configuration file and failure category without including private paths or input values.
+Only the selected directory is read, and configuration files that resolve outside it are rejected. The loader does not search the working directory or home directory, load `.env` automatically, follow contact sources, start server commands or apply privacy rules. YAML uses safe tags and unique keys. Unknown fields and invalid values are rejected. Diagnostics identify the configuration file and failure category without including private paths or input values.
 
 ## Downstream servers
 
@@ -86,7 +86,7 @@ See [the MCP interface](INTERFACE.md) for tool cards and invocation contracts.
 
 Amounts and dates remain visible by default so the assistant can compare transactions and perform arithmetic. This also means that a cloaked payload can retain identifying context. Pseudonymisation reduces exposure; it does not make the payload anonymous.
 
-The tiers can be controlled through configuration or the Control Room. The design describes identifiers as always masked under the default policy. The exact restrictions on disabling identifier masking still need to be specified.
+Identifier masking is mandatory. Configuration accepts only `mask` for the `identifiers` tier. The contextual and analytical tiers accept `mask` or `pass`. A tier setting cannot release an explicitly protected field, gazetteer entry, or vaulted value.
 
 ```yaml
 # privacy_policy.yaml
@@ -105,7 +105,14 @@ detectors:
 
 The field policy masks named fields from configured downstream servers. A field such as `account_no`, `patient_name` or `email` can be treated as private without relying on a detector to recognise the value.
 
-This is useful for structured JSON results. It does not establish that every private field in an arbitrary response has been configured. The exact syntax for server-specific field mappings is not yet defined.
+Use `field_policy` to map configured server identifiers to field names and entity types. Unknown server identifiers and entity types fail validation. Field rules apply regardless of the configured tier setting.
+
+```yaml
+field_policy:
+  documents:
+    patient_name: PERSON
+    account_no: ACCT
+```
 
 ### Detectors
 
@@ -149,7 +156,14 @@ extra:
 | `contacts.source` | Local contacts file used to build the gazetteer |
 | `extra` | Additional values and their entity types |
 
-The gateway uses Aho-Corasick matching to find known values in strings returned by downstream servers. Alias mappings allow the vault to associate explicitly known variants with the same entity. Names are not merged by fuzzy similarity.
+The gateway uses Aho-Corasick matching to find known values in strings returned by downstream servers. Configure explicit typed alias groups under `aliases`. Each group declares an entity, a canonical value, and at least one variant. Duplicate canonical groups and ambiguous assignments within an entity type fail validation. Validation compares Unicode-normalised, case-folded forms and preserves case-sensitive `SECRET` values.
+
+```yaml
+aliases:
+  - entity: PERSON
+    canonical: "Demo Person"
+    variants: ["D. Person"]
+```
 
 The gazetteer is sensitive data in its own right. It contains the very values that Cloakroom is intended to keep from the cloud. It must stay local and must not appear in logs or example configuration committed to Git.
 
@@ -198,7 +212,7 @@ The intended controls include privacy tiers, gazetteer sources, effect overrides
 | `CLOAKROOM_CONFIG_DIR` | Unset | Directory containing the three YAML files |
 | `CLOAKROOM_LOG_LEVEL` | `WARNING` | Minimum application log level. Supports `DEBUG`, `INFO`, `WARNING`, `ERROR` and `CRITICAL` |
 
-Set these variables in the process environment. `.env.example` lists the supported names with non-sensitive example values. Application logging writes structured diagnostics to stderr.
+Set these variables in the process environment. `.env.example` lists the supported names with non-sensitive example values. Application logging writes structured diagnostics to stderr and applies a valid threshold before reading YAML. Configuration errors retain a short operator message on stderr. Configured paths, tool commands, field names, and personal values are excluded from diagnostic model representations and dumps.
 
 The configuration and secret-handling requirements are:
 
