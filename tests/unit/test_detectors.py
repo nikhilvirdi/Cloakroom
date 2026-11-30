@@ -277,14 +277,41 @@ def test_custom_patterns_and_budget_validation_fail_closed() -> None:
     assert Detector(custom_patterns=None).detect_all("") == []
     assert Detector(custom_patterns=[]).detect_all("") == []
 
-    with pytest.raises(PrivacyPipelineError) as valid_failure:
-        Detector(custom_patterns=[("uhid", "MED_ID", r"[A-Z]{2}-\d{5}")])
-    assert valid_failure.value.__context__ is None
+    custom_detector = Detector(custom_patterns=[("uhid", "MED_ID", r"[A-Z]{2}-\d{5}")])
+    assert custom_detector.detect_all("Order LH-99214 and XX-00001") == [
+        Detection("LH-99214", "MED_ID", 6, 14),
+        Detection("XX-00001", "MED_ID", 19, 27),
+    ]
 
     with pytest.raises(PrivacyPipelineError) as invalid_failure:
         Detector(custom_patterns=[("broken-secret-pattern", "MED_ID", "[")])
     assert "broken-secret-pattern" not in str(invalid_failure.value)
     assert invalid_failure.value.__context__ is None
+
+    for bad_pattern in (
+        r"a*",
+        r"(|a)",
+        r"(?<=9)a?",
+        r"(?=foo)(?:bar)?",
+        r"\b",
+        r"\1",
+        r"(?P<id>a+)",
+        r"(?=foo+)",
+        r"(?<=a|ab)c",
+        r"a{1,200}",
+        "   ",
+    ):
+        with pytest.raises(PrivacyPipelineError) as unsafe_failure:
+            Detector(custom_patterns=[("unsafe-rule", "SECRET", bad_pattern)])
+        assert unsafe_failure.value.__context__ is None
+
+    for bad_entry in (
+        (" ", "MED_ID", r"[A-Z]{2}-\d{4}"),
+        ("bad-entity", "UNKNOWN", r"[A-Z]{2}-\d{4}"),
+        ("wrong-arity", "MED_ID"),
+    ):
+        with pytest.raises(PrivacyPipelineError):
+            Detector(custom_patterns=[bad_entry])  # type: ignore[list-item]
 
     with pytest.raises(PrivacyPipelineError):
         Detector(custom_patterns="not-a-sequence")  # type: ignore[arg-type]
@@ -294,6 +321,87 @@ def test_custom_patterns_and_budget_validation_fail_closed() -> None:
             Detector(max_input_chars=bad_limit)
         with pytest.raises(PrivacyPipelineError):
             Detector(max_scan_matches=bad_limit)
+        with pytest.raises(PrivacyPipelineError):
+            Detector(max_custom_pattern_chars=bad_limit)
+        with pytest.raises(PrivacyPipelineError):
+            Detector(max_custom_states=bad_limit)
+        with pytest.raises(PrivacyPipelineError):
+            Detector(max_custom_steps=bad_limit)
+
+    with pytest.raises(PrivacyPipelineError):
+        Detector(custom_patterns=[("too-long", "SECRET", "a" * 20)], max_custom_pattern_chars=10)
+    with pytest.raises(PrivacyPipelineError):
+        Detector(custom_patterns=[("too-many-states", "SECRET", r"[A-Z]{10}")], max_custom_states=8)
+
+
+def test_custom_regex_linear_execution_budget_and_overlap_safety() -> None:
+    # Catastrophic backtracking pattern executes linearly under Pike NFA and stays bounded.
+    redos_detector = Detector(
+        custom_patterns=[("redos", "SECRET", r"(a+)+b")],
+        max_custom_steps=250_000,
+    )
+    assert redos_detector.detect_all("a" * 5_000) == []
+    assert redos_detector.detect_all("xx " + ("a" * 40) + "b yy") == [
+        Detection(("a" * 40) + "b", "SECRET", 3, 44)
+    ]
+
+    # Step budget exhaustion fails closed without exposing partial detections.
+    tight_detector = Detector(
+        custom_patterns=[("wide", "ORG", r"(a+)+b")],
+        max_custom_steps=40,
+    )
+    with pytest.raises(PrivacyPipelineError) as step_failure:
+        tight_detector.detect_all("a" * 100)
+    assert step_failure.value.__context__ is None
+
+    # Fixed lookarounds, lazy quantifiers, inline flags, and alternation precedence work cleanly.
+    rich_detector = Detector(
+        custom_patterns=[
+            ("prefix_code", "MED_ID", r"(?<![A-Za-z0-9])[A-Z]{3}(?=\d{2})"),
+            ("alt_lazy", "ORG", r"(?i)org-[a-z]+?"),
+            ("multiline_tag", "GOVID", r"(?m)^TAG-\d{3}$"),
+        ]
+    )
+    assert rich_detector.detect_all("TAG-101\nABC12 xABC12 ORG-ab\nTAG-202") == [
+        Detection("TAG-101", "GOVID", 0, 7),
+        Detection("ABC", "MED_ID", 8, 11),
+        Detection("ORG-a", "ORG", 21, 26),
+        Detection("TAG-202", "GOVID", 28, 35),
+    ]
+
+    # Custom match subsumed by built-in SECRET preserves full key; crossing overlap fails closed.
+    contained_detector = Detector(custom_patterns=[("inner", "ORG", r"[A-Z]{4}\d{4}")])
+    secret_text = "token=sk_live_ABCD1234EFGH567890"
+    assert contained_detector.detect_all(secret_text) == [
+        Detection("sk_live_ABCD1234EFGH567890", "SECRET", 6, 32)
+    ]
+
+    crossing_detector = Detector(custom_patterns=[("cross", "ORG", r"9876-PART")])
+    with pytest.raises(PrivacyPipelineError) as cross_failure:
+        crossing_detector.detect_all("Call 9876549876-PART")
+    assert cross_failure.value.__context__ is None
+
+    # Shared match budget covers built-in and custom detections together.
+    shared_budget_detector = Detector(
+        custom_patterns=[("tag", "MED_ID", r"ID-\d{4}")],
+        max_scan_matches=2,
+    )
+    assert len(shared_budget_detector.detect_all("ID-1001 billing@acme.example")) == 2
+    with pytest.raises(PrivacyPipelineError):
+        shared_budget_detector.detect_all("ID-1001 ID-1002 billing@acme.example")
+
+
+def test_custom_regex_stamp_collision_drops_lookbehind_matches() -> None:
+    detector_a = Detector(custom_patterns=[("rule_a", "SECRET", r"(?m)c??(?<=a)b")])
+    assert detector_a.detect_all("111c 2bc1_cab1b_b1") == [
+        Detection("b", "SECRET", 12, 13),
+    ]
+
+    detector_b = Detector(custom_patterns=[("rule_b", "MED_ID", r"b??(?<=a)b{1,2}b*")])
+    assert detector_b.detect_all("babbcbaab__a_a_b\ncb1") == [
+        Detection("bb", "MED_ID", 2, 4),
+        Detection("b", "MED_ID", 8, 9),
+    ]
 
 
 def test_bounded_input_size_and_scanning_work_fail_closed() -> None:

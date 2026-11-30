@@ -715,7 +715,11 @@ def test_restore_uses_one_snapshot_preserves_literal_nested_tokens_and_checks_sc
         assert result.restored_arguments == (
             b'{"x":["private@example.test","repeat private@example.test","literal [EMAIL_1]",1.00E+100]}'
         )
-        assert engine.restore(args, validate_arguments=lambda raw: raw == result.restored_arguments)
+        checked = engine.restore(
+            args, validate_arguments=lambda raw: raw == result.restored_arguments
+        )
+        assert isinstance(checked, Restored)
+        assert checked.restored_arguments == result.restored_arguments
         assert engine.restore(args, validate_arguments=lambda _: False) == BlockedRestore(
             RestoreBlockReason.INVALID_PLACEHOLDER
         )
@@ -1069,6 +1073,69 @@ def test_mid_rotation_encryption_failures_burn_nonces_across_double_crash(
     assert profile.enrollment.token_floors == {"PERSON": 4, "ORG": 4, "EMAIL": 4}
     with VaultStorage.recover() as idempotent:
         assert VaultEngine(idempotent).is_current_generation(profile.enrollment.generation_id)
+
+
+def test_tampered_inventory_cannot_turn_a_live_hit_into_a_committed_miss(
+    profile: _Profile,
+) -> None:
+    with VaultStorage.initialize() as session:
+        _seed(session)
+        before = profile.enrollment
+        with _sqlite(profile.database) as database:
+            database.execute("UPDATE entities SET lookup_digest = ? WHERE number = 1", (bytes(32),))
+        with pytest.raises(VaultError):
+            session.mint_or_reuse("PERSON", canonical=_CANONICAL, restore_value=_RESTORE)
+        assert profile.enrollment == before
+        with _sqlite(profile.database) as database:
+            assert database.execute("SELECT COUNT(*) FROM entities").fetchone() == (1,)
+
+
+def test_rotation_preflight_preserves_authenticated_source_at_token_capacity(
+    profile: _Profile, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(storage, "_MAX_NUMBER", 3)
+    with VaultStorage.initialize() as session:
+        _seed(session, 3)
+        before = profile.enrollment
+        keys = dict(profile.keychain.entries)
+        with pytest.raises(VaultError):
+            session.rotate()
+        assert profile.enrollment == before
+        assert profile.keychain.entries == keys
+        assert session.decrypt_by_token("PERSON", 3) == _RESTORE
+
+
+def test_rotation_capacity_recovery_retains_source_and_burns_reserved_numbers(
+    profile: _Profile, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(storage, "_MAX_NUMBER", 3)
+
+    def interrupted_rewrite(*_args: object) -> None:
+        raise VaultError()
+
+    with VaultStorage.initialize() as session:
+        _seed(session, 2)
+        source = profile.enrollment
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "_replace_generation", interrupted_rewrite)
+            with pytest.raises(VaultError):
+                session.rotate()
+        pending = profile.enrollment
+        assert pending.maintenance is not None
+        target_key = pending.maintenance.key_id
+        assert pending.token_floors["PERSON"] == 3
+
+    with VaultStorage.recover() as recovered:
+        active = profile.enrollment
+        assert active.maintenance is None
+        assert active.pending_commit is None
+        assert active.generation_id == source.generation_id
+        assert active.token_floors["PERSON"] == 3
+        assert recovered.decrypt_by_token("PERSON", 2) == _RESTORE
+        assert recovered.decrypt_by_token("PERSON", 3) is None
+        assert not any(key.startswith(target_key) for key in profile.keychain.entries)
+        with pytest.raises(VaultError):
+            recovered.store_entity("PERSON", 3, canonical=b"unused", restore_value=b'"unused"')
 
 
 def test_rotation_lease_exhaustion_fails_before_rewriting_generation(

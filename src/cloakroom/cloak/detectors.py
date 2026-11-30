@@ -1,22 +1,27 @@
-"""Built-in identifier detectors and checksum validators.
+"""Built-in identifier detectors, checksum validators, and bounded custom regex execution.
 
 Provides deterministic, linear-time detection for structured identifiers
 (Aadhaar, payment cards, PAN, IFSC, email, phone, and known secret formats)
-independent of vault storage, configuration loading, and pipeline orchestration.
-Custom regex execution is intentionally deferred until bounded execution is
-implemented.
+plus bounded Thompson/Pike NFA execution for custom regular-expression rules.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Callable, Sequence
-from typing import Final, NamedTuple
+from typing import Final, NamedTuple, get_args
 
+from cloakroom.cloak._spans import resolve_overlaps
+from cloakroom.cloak.custom_regex import BoundedRegex, StepBudget
+from cloakroom.configuration.models import MAX_CUSTOM_DETECTORS, Entity
 from cloakroom.errors import PrivacyPipelineError
 
 _DEFAULT_MAX_INPUT_CHARS: Final[int] = 1_048_576
 _DEFAULT_MAX_SCAN_MATCHES: Final[int] = 10_000
+_DEFAULT_MAX_CUSTOM_PATTERN_CHARS: Final[int] = 512
+_DEFAULT_MAX_CUSTOM_STATES: Final[int] = 256
+_DEFAULT_MAX_CUSTOM_STEPS: Final[int] = 2_000_000
+_VALID_ENTITIES: Final[frozenset[str]] = frozenset(get_args(Entity))
 
 # Verhoeff multiplication table (d) and permutation table (p) for 12-digit Aadhaar.
 _VERHOEFF_D: Final[tuple[tuple[int, ...], ...]] = (
@@ -42,14 +47,6 @@ _VERHOEFF_P: Final[tuple[tuple[int, ...], ...]] = (
     (2, 7, 9, 3, 8, 0, 6, 4, 1, 5),
     (7, 0, 4, 6, 9, 1, 3, 2, 5, 8),
 )
-
-_ENTITY_PRIORITY: Final[dict[str, int]] = {
-    "SECRET": 5,
-    "EMAIL": 4,
-    "GOVID": 3,
-    "ACCT": 2,
-    "PHONE": 1,
-}
 
 _GENERIC_SECRET_PREFIXES: Final[frozenset[str]] = frozenset({"api", "token", "key", "secret"})
 _MIN_GENERIC_SINGLE_TOKEN_LEN: Final[int] = 20
@@ -112,34 +109,8 @@ def _validate_luhn(digits: str) -> bool:
 
 
 def _resolve_overlaps(detections: Sequence[Detection]) -> list[Detection]:
-    """Select non-overlapping detections in O(M log M), failing closed on partial overlaps.
-
-    Contained spans (or equal spans of lower entity priority) are subsumed by the enclosing span
-    so no portion of a detected span is exposed and exact span restoration stays intact. True
-    crossing overlaps cannot drop, merge, or split spans safely and raise ``PrivacyPipelineError``.
-    """
-    if not detections:
-        return []
-
-    ordered = sorted(
-        detections,
-        key=lambda d: (d.start, -(d.end - d.start), -_ENTITY_PRIORITY.get(d.entity_type, 0)),
-    )
-    selected: list[Detection] = []
-    for candidate in ordered:
-        if not selected:
-            selected.append(candidate)
-            continue
-
-        previous = selected[-1]
-        if candidate.start >= previous.end:
-            selected.append(candidate)
-        elif candidate.end <= previous.end:
-            continue
-        else:
-            raise PrivacyPipelineError() from None
-
-    return selected
+    """Select non-overlapping detections in O(M log M), failing closed on partial overlaps."""
+    return resolve_overlaps(detections)
 
 
 def _qualifies_generic_secret(body: str) -> bool:
@@ -291,33 +262,106 @@ class Detector:
         custom_patterns: Sequence[tuple[str, str, str]] | None = None,
         max_input_chars: int = _DEFAULT_MAX_INPUT_CHARS,
         max_scan_matches: int = _DEFAULT_MAX_SCAN_MATCHES,
+        max_custom_pattern_chars: int = _DEFAULT_MAX_CUSTOM_PATTERN_CHARS,
+        max_custom_states: int = _DEFAULT_MAX_CUSTOM_STATES,
+        max_custom_steps: int = _DEFAULT_MAX_CUSTOM_STEPS,
     ) -> None:
-        """Initialize the built-in detector.
+        """Initialize built-in detectors and optional bounded custom regex rules."""
+        for limit in (
+            max_input_chars,
+            max_scan_matches,
+            max_custom_pattern_chars,
+            max_custom_states,
+            max_custom_steps,
+        ):
+            if type(limit) is not int or limit < 1:
+                raise PrivacyPipelineError() from None
 
-        Custom regex execution is deferred until a bounded execution runtime is
-        available; passing non-empty custom patterns fails closed.
-        """
+        compiled_custom: list[tuple[str, BoundedRegex]] = []
+        rules: list[tuple[str, str, str]] = []
         if custom_patterns is not None:
             if not isinstance(custom_patterns, Sequence) or isinstance(
                 custom_patterns, (str, bytes)
             ):
                 raise PrivacyPipelineError() from None
-            if len(custom_patterns) > 0:
+            if len(custom_patterns) > MAX_CUSTOM_DETECTORS:
                 raise PrivacyPipelineError() from None
-        if type(max_input_chars) is not int or max_input_chars < 1:
-            raise PrivacyPipelineError() from None
-        if type(max_scan_matches) is not int or max_scan_matches < 1:
-            raise PrivacyPipelineError() from None
+            for entry in custom_patterns:
+                if (
+                    not isinstance(entry, Sequence)
+                    or isinstance(entry, (str, bytes))
+                    or len(entry) != 3
+                ):
+                    raise PrivacyPipelineError() from None
+                name, entity, pattern = entry
+                if type(name) is not str or not name.strip():
+                    raise PrivacyPipelineError() from None
+                if type(entity) is not str or entity not in _VALID_ENTITIES:
+                    raise PrivacyPipelineError() from None
+                compiled = BoundedRegex(
+                    pattern,
+                    max_pattern_chars=max_custom_pattern_chars,
+                    max_states=max_custom_states,
+                )
+                compiled_custom.append((entity, compiled))
+                rules.append((name, entity, pattern))
 
         self._max_input_chars = max_input_chars
         self._max_scan_matches = max_scan_matches
+        self._max_custom_steps = max_custom_steps
+        self._custom_detectors: tuple[tuple[str, BoundedRegex], ...] = tuple(compiled_custom)
+        self.configured_rules = tuple(rules)
+        self._compile_limits = max_custom_pattern_chars, max_custom_states
 
-    def detect_all(self, text: str) -> list[Detection]:
+    def with_configured_rules(self, rules: Sequence[tuple[str, str, str]]) -> Detector:
+        combined = tuple(dict.fromkeys((*self.configured_rules, *rules)))
+        if combined == self.configured_rules:
+            return self
+        return Detector(
+            custom_patterns=combined,
+            max_input_chars=self._max_input_chars,
+            max_scan_matches=self._max_scan_matches,
+            max_custom_pattern_chars=self._compile_limits[0],
+            max_custom_states=self._compile_limits[1],
+            max_custom_steps=self._max_custom_steps,
+        )
+
+    @property
+    def max_custom_steps(self) -> int:
+        """Maximum NFA step budget enforced per scan or shared pipeline pass."""
+        return self._max_custom_steps
+
+    @property
+    def max_scan_matches(self) -> int:
+        """Maximum candidate matches allowed per scan."""
+        return self._max_scan_matches
+
+    def detect_all(
+        self,
+        text: str,
+        *,
+        step_budget: StepBudget | None = None,
+        match_budget_consume: Callable[[], None] | None = None,
+        should_mask: Callable[[str], bool] | None = None,
+    ) -> list[Detection]:
         """Detect supported identifiers in ``text`` as sorted, non-overlapping spans."""
-        detections, _ = self._scan(text)
+        detections, _ = self._scan(
+            text,
+            step_budget=step_budget,
+            match_budget_consume=match_budget_consume,
+            should_mask=should_mask,
+        )
         return detections
 
-    def _scan(self, text: str) -> tuple[list[Detection], int]:
+    def _scan(
+        self,
+        text: str,
+        *,
+        step_budget: StepBudget | None = None,
+        match_budget_consume: Callable[[], None] | None = None,
+        should_mask: Callable[[str], bool] | None = None,
+        resolve: bool = True,
+    ) -> tuple[list[Detection], int]:
         if type(text) is not str:
             raise PrivacyPipelineError() from None
         if len(text) > self._max_input_chars:
@@ -326,11 +370,32 @@ class Detector:
             return [], 0
 
         budget = _ScanBudget(self._max_scan_matches)
+
+        def _consume() -> None:
+            budget.consume()
+            if match_budget_consume is not None:
+                match_budget_consume()
+
         detections: list[Detection] = []
         for pattern, matcher in self._PIPELINE:
             for match in pattern.finditer(text):
-                budget.consume()
+                _consume()
                 detection = matcher(match)
                 if detection is not None:
                     detections.append(detection)
-        return _resolve_overlaps(detections), budget.consumed
+
+        if self._custom_detectors:
+            active_steps = (
+                step_budget if step_budget is not None else StepBudget(self._max_custom_steps)
+            )
+            for entity_type, compiled in self._custom_detectors:
+                for start, end in compiled.find_spans(
+                    text,
+                    step_budget=active_steps,
+                    match_budget_consume=_consume,
+                ):
+                    detections.append(Detection(text[start:end], entity_type, start, end))
+
+        if should_mask is not None:
+            detections = [hit for hit in detections if should_mask(hit.entity_type)]
+        return (_resolve_overlaps(detections) if resolve else detections), budget.consumed

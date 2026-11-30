@@ -1,9 +1,8 @@
 """Validated schemas for settings and the documented YAML files."""
 
-import re
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated, Final, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -18,7 +17,7 @@ from pydantic import (
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from cloakroom.contracts import EffectClass
-from cloakroom.errors import VaultError
+from cloakroom.errors import PrivacyPipelineError, VaultError
 from cloakroom.observability import LogLevel
 from cloakroom.vault.identity import normalize_entity
 
@@ -96,15 +95,22 @@ class Detector(_YamlModel):
     @field_validator("pattern")
     @classmethod
     def _validate_pattern(cls, value: str) -> str:
+        from cloakroom.cloak.custom_regex import BoundedRegex
+
         try:
-            re.compile(value)
-        except (re.error, OverflowError, RecursionError):
-            raise ValueError("invalid regular expression") from None
+            BoundedRegex(value)
+        except (PrivacyPipelineError, RecursionError):
+            raise ValueError("unsupported or invalid regular expression") from None
         return value
 
 
+MAX_CUSTOM_DETECTORS: Final[int] = 128
+
+
 class Detectors(_YamlModel):
-    custom: list[Detector] = Field(default_factory=list, repr=False, exclude=True)
+    custom: list[Detector] = Field(
+        default_factory=list, max_length=MAX_CUSTOM_DETECTORS, repr=False, exclude=True
+    )
 
 
 class PrivacyPolicy(_YamlModel):

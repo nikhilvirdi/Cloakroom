@@ -18,6 +18,7 @@ dependencies = [
     "pywin32>=312; sys_platform == 'win32'",
     "rank-bm25>=0.2,<1",
     "ahocorasick-rs>=1.0.4,<2",
+    "markdown-it-py>=4,<5",
 ]
 
 [project.urls]
@@ -33,6 +34,7 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "httpx>=0.28,<1",
+    "hypothesis>=6,<7",
     "mypy>=1.15",
     "pre-commit>=4.2",
     "pytest>=8.4",

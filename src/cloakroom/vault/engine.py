@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import cast
+from typing import Any, Generic, TypeVar, cast
 
 from cloakroom.canonical import _Number, canonical_object, parse_lossless_json, render_lossless_json
 from cloakroom.configuration.models import Entity, GazetteerAlias
@@ -17,13 +17,17 @@ from cloakroom.contracts import (
     RestoreResult,
 )
 from cloakroom.errors import GatewayError, PolicyError, VaultError
-from cloakroom.vault.canonicalizer import CANONICAL_VERSION, Canonicalizer
+from cloakroom.vault.canonicalizer import CANONICAL_VERSION, Canonicalizer, _unframe
 from cloakroom.vault.storage import (
     _ANALYTICAL,
     _ENTITIES,
     _MAX_NUMBER,
     _MAX_VALUE_BYTES,
+    SCALAR_CANONICAL_VERSION,
+    _AllocationPlan,
     VaultStorage,
+    _frame,
+    _validate_restore_representation,
 )
 
 _IDENTIFIER_TYPES = frozenset({"EMAIL", "PHONE", "ACCT", "GOVID", "MED_ID", "SECRET"})
@@ -72,6 +76,9 @@ def _collect(
     value: object,
     strings: dict[str, tuple[_Occurrence, ...]],
     tokens: dict[tuple[Entity, int], str],
+    *,
+    path: tuple[str | int, ...] = (),
+    is_path_permitted: Callable[[tuple[str | int, ...]], bool] | None = None,
 ) -> int:
     count = 0
     if type(value) is dict:
@@ -79,12 +86,24 @@ def _collect(
             if any(_occurrences(key)):
                 # Schema field names are never restoration positions.
                 raise _InvalidPlaceholder
-            count += _collect(item, strings, tokens)
+            count += _collect(
+                item,
+                strings,
+                tokens,
+                path=(*path, key),
+                is_path_permitted=is_path_permitted,
+            )
             if count > _MAX_OCCURRENCES:
                 raise _InvalidPlaceholder
     elif type(value) is list:
-        for item in value:
-            count += _collect(item, strings, tokens)
+        for index, item in enumerate(value):
+            count += _collect(
+                item,
+                strings,
+                tokens,
+                path=(*path, index),
+                is_path_permitted=is_path_permitted,
+            )
             if count > _MAX_OCCURRENCES:
                 raise _InvalidPlaceholder
     elif type(value) is str:
@@ -95,7 +114,10 @@ def _collect(
                 tokens[occurrence.identity] = occurrence.token
                 if len(tokens) > _MAX_TOKENS:
                     raise _InvalidPlaceholder
-        count = len(strings[value])
+        matches = strings[value]
+        if matches and is_path_permitted is not None and not is_path_permitted(path):
+            raise _InvalidPlaceholder
+        count = len(matches)
     return count
 
 
@@ -108,25 +130,23 @@ def _tier(entity: Entity) -> str:
 class _Restoration:
     def __init__(
         self,
-        values: dict[tuple[Entity, int], bytes],
+        values: dict[tuple[Entity, int], tuple[bytes, int]],
         strings: dict[str, tuple[_Occurrence, ...]],
     ) -> None:
-        self._values: dict[tuple[Entity, int], str | _Number] = {}
+        self._values: dict[tuple[Entity, int], str | _Number | bool] = {}
         self._sizes: dict[tuple[Entity, int], int] = {}
         self._strings = strings
         self._remaining = _MAX_VALUE_BYTES
-        for identity, raw in values.items():
+        for identity, (raw, version) in values.items():
+            try:
+                _validate_restore_representation(identity[0], raw, version)
+            except VaultError:
+                raise _InvalidPlaceholder from None
             value = parse_lossless_json(raw)
-            if type(value) is not str and (
-                type(value) is not _Number
-                or identity[0] not in _ANALYTICAL
-                or identity[0] == "DATE"
-            ):
-                raise _InvalidPlaceholder
-            self._values[identity] = value
+            self._values[identity] = cast(str | _Number | bool, value)
             self._sizes[identity] = len(raw)
 
-    def _replacement(self, occurrence: _Occurrence) -> str | _Number:
+    def _replacement(self, occurrence: _Occurrence) -> str | _Number | bool:
         self._remaining -= self._sizes[occurrence.identity]
         if self._remaining < 0:
             raise _InvalidPlaceholder
@@ -151,7 +171,9 @@ class _Restoration:
             parts.extend(
                 (
                     value[cursor : occurrence.start],
-                    replacement if isinstance(replacement, str) else replacement.lexeme,
+                    replacement
+                    if isinstance(replacement, str)
+                    else render_lossless_json(replacement).decode("ascii"),
                 )
             )
             cursor = occurrence.end
@@ -159,12 +181,31 @@ class _Restoration:
         return "".join(parts)
 
 
-class VaultEngine:
-    """Typed canonicalization, local minting, and atomic whole-argument restoration."""
+_Store = TypeVar("_Store", VaultStorage, _AllocationPlan)
 
-    def __init__(self, storage: VaultStorage, *, aliases: Sequence[GazetteerAlias] = ()) -> None:
-        self._storage = storage
+
+class _TypedMinter(Generic[_Store]):
+    """Use identical comparison and restore representations for preview and storage."""
+
+    def __init__(self, storage: _Store, *, aliases: Sequence[GazetteerAlias] = ()) -> None:
+        self._storage: _Store = storage
         self._canonicalizer = Canonicalizer(aliases)
+        self._aliases = tuple(aliases)
+
+    @property
+    def aliases(self) -> tuple[GazetteerAlias, ...]:
+        """Return configured typed aliases bound to this vault canonicalizer."""
+        return self._aliases
+
+    def current_state(self) -> tuple[str, int]:
+        """Return the active vault generation ID and committed revision."""
+        return self._storage.current_revision()
+
+    def protected_entries(
+        self, *, max_entries: int = 10_000, max_bytes: int = 4 * _MAX_VALUE_BYTES
+    ) -> tuple[str, int, tuple[tuple[Entity, bytes, bytes, int], ...]]:
+        """Return bounded, authenticated comparison and restore material."""
+        return self._storage.active_snapshot(max_entries=max_entries, max_bytes=max_bytes)
 
     def mint_or_reuse(
         self,
@@ -182,24 +223,79 @@ class VaultEngine:
             entity,
             canonical=canonical,
             restore_value=representation,
-            canonical_version=CANONICAL_VERSION,
+            canonical_version=(
+                CANONICAL_VERSION
+                if representation.startswith(b'"') or entity in _ANALYTICAL
+                else SCALAR_CANONICAL_VERSION
+            ),
         )
         return f"[{entity}_{number}]"
+
+    def _mint_historical_date(
+        self, value: str, canonical: bytes, *, identity_scope: str | None, generation_id: str
+    ) -> str:
+        """Reuse an exact authenticated DATE identity under the requested scope."""
+        _, iso_date = _unframe(canonical)
+        scope = b"" if identity_scope is None else identity_scope.encode("utf-8")
+        number = self._storage._mint_from_authenticated_date(
+            source=canonical,
+            target=_frame(scope, iso_date),
+            version=CANONICAL_VERSION,
+            restore_value=render_lossless_json(value),
+            generation_id=generation_id,
+        )
+        return f"[DATE_{number}]"
+
+    
+class VaultMintPlan(_TypedMinter[_AllocationPlan]):
+    """Predict exact token assignments without reserving keys, nonces or numbers."""
+
+    @property
+    def source_state(self) -> tuple[str, int]:
+        return self._storage.source_state
+
+    def materialize(self) -> tuple[str, int]:
+        return self._storage.materialize()
+
+
+class VaultEngine(_TypedMinter[VaultStorage]):
+    """Local minting, authenticated preview, and atomic whole-argument restoration."""
+
+    def preview_mints(self, *, max_entries: int, max_bytes: int) -> VaultMintPlan:
+        return VaultMintPlan(
+            self._storage.preview_mints(max_entries=max_entries, max_bytes=max_bytes),
+            aliases=self.aliases,
+        )
+
+    def list_vault_summary(self) -> list[dict[str, Any]]:
+        """Return non-secret placeholder summaries for the active vault generation."""
+        return [
+            {
+                "token": f"[{entity}_{number}]",
+                "entity_type": entity,
+                "tier": _tier(entity),
+            }
+            for entity, number in self._storage.list_entries()
+        ]
 
     def restore(
         self,
         arguments: object,
         *,
         validate_arguments: Callable[[bytes], bool] | None = None,
+        is_path_permitted: Callable[[tuple[str | int, ...]], bool] | None = None,
     ) -> RestoreResult:
         """Restore a single active snapshot and optionally validate the original tool schema."""
         strings: dict[str, tuple[_Occurrence, ...]] = {}
         tokens: dict[tuple[Entity, int], str] = {}
         try:
             parsed = parse_lossless_json(canonical_object(arguments))
-            if _collect(parsed, strings, tokens) > _MAX_OCCURRENCES:
+            if (
+                _collect(parsed, strings, tokens, is_path_permitted=is_path_permitted)
+                > _MAX_OCCURRENCES
+            ):
                 raise _InvalidPlaceholder
-        except (PolicyError, _InvalidPlaceholder):
+        except Exception:
             return BlockedRestore(RestoreBlockReason.INVALID_PLACEHOLDER)
 
         used = tuple(

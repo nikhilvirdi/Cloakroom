@@ -11,6 +11,7 @@ from cloakroom.canonical import _Number, parse_lossless_json, render_lossless_js
 from cloakroom.configuration.models import Entity, GazetteerAlias, alias_bindings
 from cloakroom.errors import PolicyError, VaultError
 from cloakroom.vault.identity import normalize_entity
+from cloakroom.vault.presentation import measurement_projection
 from cloakroom.vault.storage import _ANALYTICAL, _ENTITIES, _frame
 
 CANONICAL_VERSION = 2
@@ -19,6 +20,17 @@ _NUMBER = re.compile(_DECIMAL, re.ASCII)
 _MEASURE_PREFIX = re.compile(rf"(\S(?:.*\S)?)\s+({_DECIMAL})")
 _MEASURE_SUFFIX = re.compile(rf"({_DECIMAL})\s+(\S(?:.*\S)?)")
 _DATE_DIRECTIVE = re.compile(r"%[A-Za-z%]")
+
+
+def _unframe(value: bytes) -> tuple[bytes, bytes]:
+    first_length = int.from_bytes(value[:4], "big")
+    offset = 4 + first_length
+    if offset + 4 > len(value):
+        raise VaultError() from None
+    second_length = int.from_bytes(value[offset : offset + 4], "big")
+    if offset + 4 + second_length != len(value):
+        raise VaultError() from None
+    return value[4:offset], value[offset + 4 :]
 
 
 def _decimal_key(value: str) -> bytes:
@@ -99,7 +111,7 @@ class Canonicalizer:
             raise VaultError() from None
 
         visible: str | None = None
-        lexeme = value.strip()
+        lexeme = measurement_projection(value).text.strip()
         if _NUMBER.fullmatch(lexeme) is None:
             prefix = _MEASURE_PREFIX.fullmatch(lexeme)
             suffix = _MEASURE_SUFFIX.fullmatch(lexeme)
@@ -147,9 +159,15 @@ class Canonicalizer:
                     raise VaultError() from None
                 canonical = self._analytical(entity, text, measure, date_format)
             else:
-                if type(scalar) is not str or measure is not None or date_format is not None:
+                if measure is not None or date_format is not None:
                     raise VaultError() from None
-                canonical = self._alias(entity, scalar).encode("utf-8")
+                if type(scalar) is str:
+                    canonical = self._alias(entity, scalar).encode("utf-8")
+                elif type(scalar) in (_Number, int, bool):
+                    # A separately versioned scalar identity cannot alias a JSON string.
+                    canonical = original
+                else:
+                    raise VaultError() from None
             if not canonical or (identity_scope is not None and not identity_scope):
                 raise VaultError() from None
             scope = b"" if identity_scope is None else identity_scope.encode("utf-8")

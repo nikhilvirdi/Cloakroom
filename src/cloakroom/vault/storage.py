@@ -28,6 +28,7 @@ from cloakroom.vault._owner import _check_private, _profile_directory, _take_own
 
 _SCHEMA_VERSION = 1
 _RECORD_VERSION = 1
+SCALAR_CANONICAL_VERSION = 3
 _MAX_NUMBER = (1 << 63) - 1
 _MAX_LEASE = (1 << 31) - 1
 _MAX_VALUE_BYTES = 1_048_576
@@ -135,6 +136,22 @@ class _Row:
     revision: int
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class _Mapping:
+    entity: Entity
+    number: int
+    version: int
+    canonical: bytes
+    value: bytes
+
+    def identity(self) -> tuple[Entity, int, bytes, bytes]:
+        value = self.value if _requires_exact_restore(self.entity, self.version) else b""
+        return self.entity, self.version, self.canonical, value
+
+    def protection(self) -> tuple[Entity, bytes, bytes, int]:
+        return self.entity, self.canonical, self.value, self.version
+
+
 def _frame(*fields: bytes) -> bytes:
     return b"".join(len(part).to_bytes(4, "big") + part for part in fields)
 
@@ -153,15 +170,25 @@ def _validate_value(value: bytes) -> None:
         raise VaultError() from None
 
 
-def _validate_restore_representation(entity_type: Entity, restore_value: bytes) -> None:
+def _validate_restore_representation(
+    entity_type: Entity, restore_value: bytes, canonical_version: int
+) -> None:
     _validate_value(restore_value)
     try:
         scalar = parse_lossless_json(restore_value)
         render_lossless_json(scalar)
     except PolicyError:
         raise VaultError() from None
-    if type(scalar) is not str and (
-        type(scalar) is not _Number or entity_type not in _ANALYTICAL or entity_type == "DATE"
+    if type(scalar) is not str and not (
+        entity_type != "DATE"
+        and (
+            (type(scalar) is _Number and entity_type in _ANALYTICAL)
+            or (
+                canonical_version == SCALAR_CANONICAL_VERSION
+                and entity_type not in _ANALYTICAL
+                and type(scalar) in (_Number, bool)
+            )
+        )
     ):
         raise VaultError() from None
 
@@ -427,6 +454,27 @@ def _prepare_keys(keychain: _Keychain, enrollment: _Enrollment, deadline: float)
     return _load_keys(keychain, enrollment, deadline)
 
 
+class _RotationCapacity(VaultError):
+    """A verified source has insufficient capacity for a fresh target generation."""
+
+
+def _rotation_counts(
+    connection: sqlite3.Connection, source: _Enrollment, previous_lease: int = 0
+) -> dict[Entity, int]:
+    counts: dict[Entity, int] = dict(
+        connection.execute("SELECT entity_type, count(*) FROM entities GROUP BY entity_type")
+    )
+    if any(
+        source.token_floors.get(entity, 0) + count > _MAX_NUMBER for entity, count in counts.items()
+    ):
+        raise _RotationCapacity() from None
+    if previous_lease + sum(counts.values()) > _MAX_LEASE:
+        if previous_lease:
+            raise VaultError() from None
+        raise _RotationCapacity() from None
+    return counts
+
+
 def _write_initial_state(path: Path, enrollment: _Enrollment, keys: _Keys, commit: _Commit) -> None:
     if not _exists(path):
         if any(_exists(file) for file in _sidecars(path)):
@@ -593,11 +641,7 @@ def _resume_maintenance(
         commit = _read_commit(connection, keys, source)
         _check_inventory(connection, source, commit, deadline=deadline)
         counts = (
-            dict(
-                connection.execute(
-                    "SELECT entity_type, count(*) FROM entities GROUP BY entity_type"
-                )
-            )
+            _rotation_counts(connection, source, maintenance.nonce_floor)
             if maintenance.kind == "rotate"
             else {}
         )
@@ -650,7 +694,17 @@ def _recover(
                 raise VaultError() from None
             _write_initial_state(path, target, keys, _Commit(target.commit_id, 0, _EMPTY_ROOT))
         elif enrollment.maintenance is not None:
-            enrollment = _resume_maintenance(path, keychain, enrollment, deadline)
+            try:
+                enrollment = _resume_maintenance(path, keychain, enrollment, deadline)
+            except _RotationCapacity:
+                # Source is authenticated and there is no target commit to activate.
+                keys = _load_keys(keychain, enrollment, deadline)
+                commit = _verified_commit(path, keys, enrollment, deadline)
+                for purpose in ("aes", "hmac"):
+                    keychain.delete(target.key_id + ":" + purpose, deadline=deadline)
+                active = enrollment.model_copy(update={"pending_commit": None, "maintenance": None})
+                _set_enrollment(keychain, active, deadline)
+                return active, keys, commit
             target = _target_state(enrollment)
         else:
             # Source is current. A failed mint cannot recover its original, so burn its reservations.
@@ -823,12 +877,14 @@ class VaultStorage:
     @contextmanager
     def _current(self, keys: _Keys, *, write: bool = False) -> Iterator[sqlite3.Connection]:
         with _transaction(self._path, write=write) as connection:
-            if (
-                _read_commit(connection, keys, self._enrollment) != self._commit
-                or connection.execute("SELECT count(*) FROM entities").fetchone()[0]
-                != self._commit.revision
-            ):
+            if _read_commit(connection, keys, self._enrollment) != self._commit:
                 raise VaultError() from None
+            _check_inventory(
+                connection,
+                self._enrollment,
+                self._commit,
+                deadline=monotonic() + _KEYCHAIN_TIMEOUT,
+            )
             yield connection
 
     def _find(
@@ -875,7 +931,7 @@ class VaultStorage:
         _validate_number(canonical_version)
         _validate_value(canonical)
         if restore_value is not None:
-            _validate_restore_representation(entity_type, restore_value)
+            _validate_restore_representation(entity_type, restore_value, canonical_version)
         elif _requires_exact_restore(entity_type, canonical_version):
             raise VaultError() from None
         with self._operation() as keys, self._current(keys) as connection:
@@ -886,7 +942,7 @@ class VaultStorage:
 
     def _read_value(
         self, connection: sqlite3.Connection, keys: _Keys, entity_type: Entity, number: int
-    ) -> bytes | None:
+    ) -> tuple[bytes, int] | None:
         hit = connection.execute(
             f"SELECT {_COLUMNS} FROM entities WHERE entity_type = ? AND number = ?",
             (entity_type, number),
@@ -897,30 +953,31 @@ class VaultStorage:
         if row.entity_type != entity_type or row.number != number:
             raise VaultError() from None
         _, value = _decrypt(keys, self._enrollment, row)
-        return value
+        return value, row.canonical_version
 
     def decrypt_by_token(self, entity_type: Entity, number: int) -> bytes | None:
         """Return the exact local restore representation for a validated typed token."""
         _validate_type(entity_type)
         _validate_number(number)
         with self._operation() as keys, self._current(keys) as connection:
-            return self._read_value(connection, keys, entity_type, number)
+            entry = self._read_value(connection, keys, entity_type, number)
+            return entry[0] if entry is not None else None
         raise VaultError() from None
 
     @contextmanager
     def _restore_snapshot(
         self, tokens: Collection[tuple[Entity, int]]
-    ) -> Iterator[tuple[str, dict[tuple[Entity, int], bytes] | None]]:
+    ) -> Iterator[tuple[str, dict[tuple[Entity, int], tuple[bytes, int]] | None]]:
         """Keep validation and assembly within the same active generation and SQLite read."""
         with self._operation() as keys, self._current(keys) as connection:
-            values: dict[tuple[Entity, int], bytes] = {}
+            values: dict[tuple[Entity, int], tuple[bytes, int]] = {}
             remaining = _MAX_VALUE_BYTES
             for entity, number in tokens:
                 value = self._read_value(connection, keys, entity, number)
                 if value is None:
                     yield self._enrollment.generation_id, None
                     return
-                remaining -= len(value)
+                remaining -= len(value[0])
                 if remaining < 0:
                     yield self._enrollment.generation_id, None
                     return
@@ -936,6 +993,76 @@ class VaultStorage:
             pass
         return False
 
+    def current_revision(self) -> tuple[str, int]:
+        """Return the authenticated active generation ID and committed vault revision."""
+        with self._operation() as keys, self._current(keys):
+            return self._enrollment.generation_id, self._commit.revision
+        raise VaultError() from None
+
+    def list_entries(self) -> tuple[tuple[Entity, int], ...]:
+        """Return active typed token identifiers in the current generation without plaintexts."""
+        with self._operation() as keys, self._current(keys) as connection:
+            rows = connection.execute(
+                "SELECT entity_type, number FROM entities ORDER BY entity_type, number"
+            ).fetchall()
+            result: list[tuple[Entity, int]] = []
+            for entity_type, number in rows:
+                _validate_type(entity_type)
+                _validate_number(number)
+                result.append((entity_type, number))
+            return tuple(result)
+        raise VaultError() from None
+
+    def active_snapshot(
+        self, *, max_entries: int = 10_000, max_bytes: int = 4 * _MAX_VALUE_BYTES
+    ) -> tuple[str, int, tuple[tuple[Entity, bytes, bytes, int], ...]]:
+        """Return bounded, authenticated comparison and restore material."""
+        state, entries = self._snapshot_mappings(max_entries, max_bytes)
+        return state.generation_id, len(entries), tuple(row.protection() for row in entries)
+
+    def preview_mints(self, *, max_entries: int, max_bytes: int) -> _AllocationPlan:
+        max_entries = min(max_entries, 10_000)
+        max_bytes = min(max_bytes, 4 * _MAX_VALUE_BYTES)
+        state, entries = self._snapshot_mappings(max_entries, max_bytes)
+        return _AllocationPlan(self, state, entries, max_entries, max_bytes)
+
+    def _snapshot_mappings(
+        self, max_entries: int, max_bytes: int
+    ) -> tuple[_Enrollment, tuple[_Mapping, ...]]:
+        with self._operation() as keys:
+            if self._commit.revision <= min(max_entries, 10_000):
+                with _transaction(self._path) as connection:
+                    if _read_commit(connection, keys, self._enrollment) != self._commit:
+                        raise VaultError() from None
+                    entries: list[_Mapping] = []
+                    remaining = min(max_bytes, 4 * _MAX_VALUE_BYTES)
+                    root = _EMPTY_ROOT
+                    deadline = monotonic() + _KEYCHAIN_TIMEOUT
+                    for hit in connection.execute(
+                        f"SELECT {_COLUMNS} FROM entities ORDER BY revision"
+                    ):
+                        _ensure_deadline(deadline)
+                        row = _parse_row(hit)
+                        if (
+                            row.revision != len(entries) + 1
+                            or row.number > self._enrollment.token_floors.get(row.entity_type, 0)
+                            or not 1 <= int.from_bytes(row.nonce[:8]) <= self._enrollment.nonce_floor
+                        ):
+                            raise VaultError() from None
+                        remaining -= len(row.ciphertext) - 24  # AEAD tag and two frame lengths.
+                        if remaining < 0:
+                            break
+                        root = _extend_root(root, row)
+                        canonical, restore_value = _decrypt(keys, self._enrollment, row)
+                        entries.append(_Mapping(row.entity_type, row.number, row.canonical_version, canonical, restore_value))
+                    else:
+                        if len(entries) != self._commit.revision or not compare_digest(
+                            root, self._commit.root
+                        ):
+                            raise VaultError() from None
+                        return self._enrollment, tuple(entries)
+        raise VaultError() from None
+
     def mint_or_reuse(
         self,
         entity_type: Entity,
@@ -948,7 +1075,7 @@ class VaultStorage:
         _validate_type(entity_type)
         _validate_number(canonical_version)
         _validate_value(canonical)
-        _validate_restore_representation(entity_type, restore_value)
+        _validate_restore_representation(entity_type, restore_value, canonical_version)
         with self._operation() as keys:
             with self._current(keys) as connection:
                 existing = self._find(
@@ -960,6 +1087,35 @@ class VaultStorage:
             _validate_number(number)
             self._insert(keys, entity_type, number, canonical_version, canonical, restore_value)
             return number
+        raise VaultError() from None
+
+    def _mint_from_authenticated_date(
+        self,
+        *,
+        source: bytes,
+        target: bytes,
+        version: int,
+        restore_value: bytes,
+        generation_id: str,
+    ) -> int:
+        _validate_value(source)
+        _validate_value(target)
+        _validate_restore_representation("DATE", restore_value, version)
+        with self._operation() as keys:
+            if self._enrollment.generation_id == generation_id:
+                with self._current(keys) as connection:
+                    hit = self._find(connection, keys, "DATE", source, version, restore_value)
+                    if hit is None:
+                        raise VaultError() from None
+                    if source == target:
+                        return hit
+                    hit = self._find(connection, keys, "DATE", target, version, restore_value)
+                if hit is not None:
+                    return hit
+                number = self._enrollment.token_floors.get("DATE", 0) + 1
+                _validate_number(number)
+                self._insert(keys, "DATE", number, version, target, restore_value)
+                return number
         raise VaultError() from None
 
     def store_entity(
@@ -976,7 +1132,7 @@ class VaultStorage:
         _validate_number(number)
         _validate_number(canonical_version)
         _validate_value(canonical)
-        _validate_restore_representation(entity_type, restore_value)
+        _validate_restore_representation(entity_type, restore_value, canonical_version)
         with self._operation() as keys:
             with self._current(keys) as connection:
                 if (
@@ -997,71 +1153,91 @@ class VaultStorage:
         canonical: bytes,
         restore_value: bytes,
     ) -> None:
+        self._insert_batch(keys, (_Mapping(entity_type, number, canonical_version, canonical, restore_value),))
+
+    def _materialize(
+        self, source: _Enrollment, pending: tuple[_Mapping, ...]
+    ) -> tuple[str, int]:
+        with self._operation() as keys:
+            # Enrollment is replaced on every transition, including recovery of burned slots.
+            # A stale prediction is an ordinary refusal and leaves the session usable.
+            if self._enrollment is source:
+                with self._current(keys):
+                    pass
+                if pending:
+                    self._insert_batch(keys, pending)
+                return self._enrollment.generation_id, self._commit.revision
+        raise VaultError() from None
+
+    def _insert_batch(self, keys: _Keys, pending: tuple[_Mapping, ...]) -> None:
         state = self._enrollment
-        if number <= state.token_floors.get(entity_type, 0) or state.nonce_floor >= _MAX_LEASE:
+        floors = dict(state.token_floors)
+        if state.nonce_floor + len(pending) > _MAX_LEASE:
             raise VaultError() from None
+        for item in pending:
+            if item.number <= floors.get(item.entity, 0):
+                raise VaultError() from None
+            floors[item.entity] = item.number
         target = uuid4().hex
-        ordinal = state.nonce_floor + 1
         intent = state.model_copy(
             update={
                 "pending_commit": target,
-                "nonce_floor": ordinal,
-                "token_floors": {**state.token_floors, entity_type: number},
+                "nonce_floor": state.nonce_floor + len(pending),
+                "token_floors": floors,
             }
         )
         deadline = monotonic() + _KEYCHAIN_TIMEOUT
         self._keys = None
         _set_enrollment(self._keychain, intent, deadline)
-        revision = self._commit.revision + 1
         active = _target_state(intent)
+        root = self._commit.root
         with self._current(keys, write=True) as connection:
-            # The exclusive vault lock spans reservation and the authenticated transactional recheck.
-            if (
-                self._find(
-                    connection, keys, entity_type, canonical, canonical_version, restore_value
+            for offset, item in enumerate(pending, start=1):
+                _ensure_deadline(deadline)
+                if self._find(connection, keys, item.entity, item.canonical, item.version, item.value) is not None:
+                    raise VaultError() from None
+                row = _encrypt_row(
+                    keys, state, item.entity, item.number, item.version,
+                    item.canonical, item.value, state.nonce_floor + offset,
+                    self._commit.revision + offset,
                 )
-                is not None
-            ):
-                raise VaultError() from None
-            row = _encrypt_row(
-                keys,
-                state,
-                entity_type,
-                number,
-                canonical_version,
-                canonical,
-                restore_value,
-                ordinal,
-                revision,
-            )
-            commit = _Commit(target, revision, _extend_root(self._commit.root, row))
-            _write_row(connection, row)
+                _write_row(connection, row)
+                saved = connection.execute(
+                    f"SELECT {_COLUMNS} FROM entities WHERE entity_type = ? AND number = ?",
+                    (item.entity, item.number),
+                ).fetchone()
+                if saved is None or _parse_row(saved) != row:
+                    raise VaultError() from None
+                root = _extend_root(root, row)
+            commit = _Commit(target, self._commit.revision + len(pending), root)
             _write_commit(connection, keys, state, commit)
-            saved = connection.execute(
-                f"SELECT {_COLUMNS} FROM entities WHERE entity_type = ? AND number = ?",
-                (entity_type, number),
-            ).fetchone()
-            if (
-                saved is None
-                or _parse_row(saved) != row
-                or _read_commit(connection, keys, active) != commit
-            ):
+            if _read_commit(connection, keys, active) != commit:
                 raise VaultError() from None
         _set_enrollment(self._keychain, active, deadline)
         self._enrollment, self._commit, self._keys = active, commit, keys
 
     def rotate(self) -> None:
         """Rekey retained values and retire every old placeholder."""
-        self._maintain("rotate")
+        if not self._maintain("rotate"):
+            raise VaultError() from None
 
     def wipe(self) -> None:
         """Activate an empty generation and revoke both retired key entries."""
         self._maintain("wipe")
 
-    def _maintain(self, kind: Literal["rotate", "wipe"]) -> None:
+    def _maintain(self, kind: Literal["rotate", "wipe"]) -> bool:
         with self._operation() as keys:
-            with self._current(keys):
-                pass
+            with self._current(keys) as connection:
+                try:
+                    if kind == "rotate":
+                        _rotation_counts(connection, self._enrollment)
+                except _RotationCapacity:
+                    fits = False
+                else:
+                    fits = True
+            if not fits:
+                # The preflight is read-only. Keep the authenticated source usable.
+                return False
             deadline = monotonic() + _MAINTENANCE_TIMEOUT
             intent = self._enrollment.model_copy(
                 update={
@@ -1076,3 +1252,83 @@ class VaultStorage:
             self._enrollment, self._keys, self._commit = _recover(
                 self._path, self._keychain, intent, deadline
             )
+            return True
+        raise VaultError() from None
+
+
+class _AllocationPlan:
+    """Request-local mappings over one authenticated inventory and its allocation floors."""
+
+    def __init__(
+        self, storage: VaultStorage, source: _Enrollment, entries: tuple[_Mapping, ...],
+        max_entries: int, max_bytes: int,
+    ) -> None:
+        self._storage = storage
+        self._source = source
+        self._entries = entries
+        self._numbers = {entry.identity(): entry.number for entry in entries}
+        self._floors = dict(source.token_floors)
+        self._pending: list[_Mapping] = []
+        self._bytes = sum(len(row.canonical) + len(row.value) for row in entries)
+        self._max_entries = max_entries
+        self._max_bytes = max_bytes
+        self._sealed = False
+
+    @property
+    def source_state(self) -> tuple[str, int]:
+        return self._source.generation_id, len(self._entries)
+
+    def current_revision(self) -> tuple[str, int]:
+        return self._source.generation_id, len(self._entries) + len(self._pending)
+
+    def active_snapshot(
+        self, *, max_entries: int, max_bytes: int
+    ) -> tuple[str, int, tuple[tuple[Entity, bytes, bytes, int], ...]]:
+        generation, count = self.current_revision()
+        if count > max_entries or self._bytes > max_bytes:
+            raise VaultError() from None
+        return generation, count, tuple(row.protection() for row in (*self._entries, *self._pending))
+
+    def mint_or_reuse(
+        self, entity_type: Entity, *, canonical: bytes, restore_value: bytes, canonical_version: int
+    ) -> int:
+        if self._sealed:
+            raise VaultError() from None
+        _validate_type(entity_type)
+        _validate_number(canonical_version)
+        _validate_value(canonical)
+        _validate_restore_representation(entity_type, restore_value, canonical_version)
+        number = self._floors.get(entity_type, 0) + 1
+        mapping = _Mapping(entity_type, number, canonical_version, canonical, restore_value)
+        identity = mapping.identity()
+        existing = self._numbers.get(identity)
+        if existing is not None:
+            return existing
+        _validate_number(number)
+        size = len(canonical) + len(restore_value)
+        if (
+            len(self._numbers) >= self._max_entries
+            or self._bytes + size > self._max_bytes
+            or self._source.nonce_floor + len(self._pending) >= _MAX_LEASE
+        ):
+            raise VaultError() from None
+        self._pending.append(mapping)
+        self._numbers[identity] = number
+        self._floors[entity_type] = number
+        self._bytes += size
+        return number
+
+    def _mint_from_authenticated_date(
+        self, *, source: bytes, target: bytes, version: int, restore_value: bytes, generation_id: str
+    ) -> int:
+        if generation_id != self._source.generation_id or (
+            "DATE", version, source, restore_value
+        ) not in self._numbers:
+            raise VaultError() from None
+        return self.mint_or_reuse("DATE", canonical=target, restore_value=restore_value, canonical_version=version)
+
+    def materialize(self) -> tuple[str, int]:
+        if self._sealed:
+            raise VaultError() from None
+        self._sealed = True
+        return self._storage._materialize(self._source, tuple(self._pending))
