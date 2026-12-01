@@ -107,9 +107,18 @@
 ### Stage 3: Discovery
 
 #### A-05: Zero-Torch BM25 Discovery
-**Status:** NOT STARTED  
-**Branch:** —  
+**Status:** PR READY  
+**Branch:** feature/dev-a/a05-bm25-discovery  
 **Description:** Implement hybrid retrieval with rank-bm25
+
+Notes for the integration owner (C-03) and Dev C:
+- Wiring: build `Catalog.build(tools_by_server, registry=..., excluded=<quarantined (server, tool) pairs>, relations=<servers.yaml relations>)`, wrap it in `MetaToolFacade`, and route host calls through `MetaToolFacade.dispatch(name, arguments, native)` where `native` is the pipeline's own call path. Use the façade only when `facade.active` (catalog larger than 20 tools); otherwise keep native passthrough. `tool_definitions()` returns the five host-visible tools.
+- Call `facade.validate_restored(tool_id, hydrated_arguments)` after restoration and before dispatch; it checks the ORIGINAL schema and returns locations and failed keywords only, never values. The pipeline needs a hook for this.
+- Dependency request for Dev C: `jsonschema` is used for that validation. It is only present because `mcp` requires it; please declare `jsonschema` in `pyproject.toml` and add `types-jsonschema` to the dev group (the imports carry narrow `type: ignore[import-untyped]` until then). Approved with the coordinator.
+- Descriptions and schemas are downstream text: the catalog flattens control characters and caps descriptions at 500 characters, but cards and discovery results should still pass through the pipeline's escape and cloak stage.
+- Differences from older docs: the plan makes discovery BM25 only (no embeddings, no torch), so look-alike notes use lexical overlap instead of embedding similarity. `inspect_status` takes `id` (as the pipeline's meta-tool does); INTERFACE.md still says `approval_id`.
+- Quarantined tools are never indexed; an unbound tool of a known server is labelled with the registry's fail-closed class (irreversible), and a server the registry does not know is labelled approval_required.
+- Verified without B-06: the real-schema test uses only the documents server available on integration.
 
 ### Stage 4: Red-Team & Evaluation
 
