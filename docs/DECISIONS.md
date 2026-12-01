@@ -226,6 +226,17 @@ The nine-stage pipeline needs to read the signed ledger in ways the frozen `Ledg
 
 **Not changed.** Recomputing the issued-handle root on every vault write is inherent to its sorted-order hash and stays O(issued handles). If latency still grows after this change, that term is the remaining cause and needs a data-structure decision of its own.
 
+## Stage 5 decisions (A-07, B-08, B-09, B-10)
+
+**Status:** accepted by the user during Stage 5. **Owner:** Dev C records.
+
+- **B-10 is deferred.** `controlroom/static/` is left as it is and the top-level `frontend/` belongs to another developer, so no UI polish was done. Revisit when the new frontend lands.
+- **A-07's injection suite is AgentDojo-style, not AgentDojo.** AgentDojo needs network access and a live model. The suite is a deterministic worst-case agent that obeys every injection, run over this repository's own injections and user tasks against Raw MCP, a static effect-only proxy, and Cloakroom. An approval request counts as a stop. Its figures bound what a model could be talked into and are never compared with published AgentDojo results.
+- **DriftWatch has two known gaps, recorded and not yet fixed** (they are in the A-03 registry, outside A-07's files). The high-severity word check runs on the whole new description, so tools whose own description contains a trigger word (`record_payment`, `update_claim_status`, `send_mail`) are quarantined by any description change; and a rewrite that avoids the keyword list is only flagged `LOW_SEVERITY_DRIFT`, which does not block the tool. A fix would keep the previous description (or its token set) and diff only the new content, and decide whether unaccepted drift on R2 to R4 tools should fail closed.
+- **B-08 reuses one ledger connection in the daemon path** (`LedgerStore(reuse_connection=True)`, set by `compose_pipeline`); a plain `LedgerStore()` is unchanged. Every commit keeps `synchronous=FULL`, so the `DISPATCHED` fsync invariant is untouched. Relaxing fsync on bookkeeping commits was considered and rejected: it saved under 14 ms per call and changes power-loss behaviour that the process-kill crash test cannot exercise. Opening the ledger retries the transient `disk I/O error` Windows can raise just after a hard kill, for at most about 4 s.
+- **B-09 confinement is opt-in and fail-closed.** `servers.yaml` `confinement.mode` is `off` (default) or `required`; there is no best-effort mode. macOS uses `sandbox-exec` and Linux uses `bwrap`; on any other platform, including Windows, `required` refuses to start the server and never runs it unconfined. Network defaults to none; `network: host` exposes the host loopback, including the Control Room, and is an explicit choice. Whether macOS and Linux actually enforce the generated rules is not established by this repository's tests.
+- **B-09 anchoring targets an append-only file path.** `cloak daemon --anchor-file` appends signed, hash-chained checkpoints (at start, every interval, and at shutdown); `cloak anchor` writes one; `cloak verify --anchor-file` checks the ledger against them. It catches a swapped or rolled-back ledger and edited, deleted or reordered anchors. It cannot detect the newest anchors being removed from the end of the file, and it does not help against an attacker who holds the signing key, so the file belongs on a separate medium or an append-only share. Git as a target was not built.
+
 ## Decisions requiring verification
 
 | Item | What remains to be established |

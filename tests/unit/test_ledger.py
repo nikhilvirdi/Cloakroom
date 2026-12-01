@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import sqlite3
 import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -899,3 +901,283 @@ async def test_the_ledger_profile_shows_where_reuse_saves_time() -> None:
         overhead_before = before[label]["setup_ms_per_call"] + before[label]["commit_ms_per_call"]
         overhead_after = after[label]["setup_ms_per_call"] + after[label]["commit_ms_per_call"]
         assert overhead_after < overhead_before
+
+
+class TestCheckpointAnchoring:
+    """B-09: signed checkpoints kept outside the ledger catch a swapped or rolled-back ledger."""
+
+    @pytest.fixture
+    def target(self, tmp_path: Path) -> Any:
+        from cloakroom.ledger.anchoring import FileAnchor
+
+        return FileAnchor(tmp_path / "anchors" / "anchors.jsonl")
+
+    @staticmethod
+    def _fill(ledger: LedgerStore, count: int) -> None:
+        for _ in range(count):
+            ledger.append_transition(_make_draft())
+
+    @staticmethod
+    def _rewrite(target: Any, lines: list[str]) -> None:
+        target.path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def test_an_anchor_is_signed_chained_and_only_written_when_the_ledger_moved(
+        self, temp_ledger: LedgerStore, target: Any
+    ) -> None:
+        from cloakroom.ledger.anchoring import GENESIS, anchor_ledger
+
+        assert anchor_ledger(temp_ledger, target) is None, "an empty ledger has nothing to anchor"
+        self._fill(temp_ledger, 4)
+        first = anchor_ledger(temp_ledger, target)
+        assert first is not None and first.seq_no == 4 and first.prev == GENESIS
+        assert anchor_ledger(temp_ledger, target) is None, "unchanged since the last anchor"
+        self._fill(temp_ledger, 2)
+        second = anchor_ledger(temp_ledger, target)
+        assert second is not None and second.seq_no == 6 and second.prev == first.digest
+        assert [a.seq_no for a in target.read()] == [4, 6]
+
+    def test_a_healthy_ledger_verifies_against_its_anchors(
+        self, temp_ledger: LedgerStore, target: Any
+    ) -> None:
+        from cloakroom.ledger.anchoring import anchor_ledger, verify_against_anchors
+
+        for _ in range(3):
+            self._fill(temp_ledger, 3)
+            anchor_ledger(temp_ledger, target)
+        report = verify_against_anchors(temp_ledger, target)
+        assert report.ok and report.anchors == 3 and report.latest_seq_no == 9
+        assert report.problems == ()
+        self._fill(temp_ledger, 5)  # growing after the last anchor is normal
+        assert verify_against_anchors(temp_ledger, target).ok
+
+    def test_a_ledger_replaced_by_another_valid_one_is_caught(
+        self, temp_ledger: LedgerStore, target: Any, tmp_path: Path
+    ) -> None:
+        from cloakroom.ledger.anchoring import anchor_ledger, verify_against_anchors
+
+        self._fill(temp_ledger, 5)
+        anchor_ledger(temp_ledger, target)
+        forged = LedgerStore(tmp_path / "forged.db")  # valid chain, signed by the same key
+        self._fill(forged, 8)
+        assert forged.verify_chain() == (True, None), "the forgery is internally consistent"
+        report = verify_against_anchors(forged, target)
+        assert not report.ok
+        assert any("differs" in problem for problem in report.problems)
+
+    def test_a_ledger_rolled_back_to_an_earlier_point_is_caught(
+        self, temp_ledger: LedgerStore, target: Any, tmp_path: Path
+    ) -> None:
+        from cloakroom.ledger.anchoring import anchor_ledger, verify_against_anchors
+
+        self._fill(temp_ledger, 6)
+        anchor_ledger(temp_ledger, target)
+        shorter = LedgerStore(tmp_path / "shorter.db")
+        self._fill(shorter, 3)
+        report = verify_against_anchors(shorter, target)
+        assert not report.ok and any("shorter" in problem for problem in report.problems)
+
+    def test_it_refuses_to_anchor_a_ledger_that_does_not_verify(
+        self, temp_ledger: LedgerStore, target: Any
+    ) -> None:
+        from cloakroom.ledger.anchoring import AnchorError, anchor_ledger
+
+        self._fill(temp_ledger, 3)
+        with closing(sqlite3.connect(temp_ledger._db_path)) as conn, conn:
+            conn.execute("DROP TRIGGER IF EXISTS reject_wal_entries_update")
+            conn.execute("UPDATE wal_entries SET cloaked_args_json = '{\"x\":1}' WHERE seq_no = 1")
+        with pytest.raises(AnchorError) as caught:
+            anchor_ledger(temp_ledger, target)
+        assert "does not verify" in caught.value.reason and not target.path.exists()
+
+    def test_it_will_not_anchor_a_ledger_that_is_behind_its_latest_anchor(
+        self, temp_ledger: LedgerStore, target: Any, tmp_path: Path
+    ) -> None:
+        from cloakroom.ledger.anchoring import AnchorError, anchor_ledger
+
+        self._fill(temp_ledger, 6)
+        anchor_ledger(temp_ledger, target)
+        rolled_back = LedgerStore(tmp_path / "rolled.db")
+        self._fill(rolled_back, 2)
+        with pytest.raises(AnchorError) as caught:
+            anchor_ledger(rolled_back, target)
+        assert "behind" in caught.value.reason
+        assert len(target.read()) == 1, "the rollback was not blessed with a new anchor"
+
+    def _three_anchors(self, ledger: LedgerStore, target: Any) -> list[str]:
+        from cloakroom.ledger.anchoring import anchor_ledger
+
+        for _ in range(3):
+            self._fill(ledger, 2)
+            anchor_ledger(ledger, target)
+        lines: list[str] = target.path.read_text(encoding="utf-8").splitlines()
+        return lines
+
+    def test_editing_an_anchor_in_the_middle_is_caught(
+        self, temp_ledger: LedgerStore, target: Any
+    ) -> None:
+        from cloakroom.ledger.anchoring import verify_against_anchors
+
+        lines = self._three_anchors(temp_ledger, target)
+        record = json.loads(lines[1])
+        record["seq_no"] = record["seq_no"] - 1
+        lines[1] = json.dumps(record, sort_keys=True, separators=(",", ":"))
+        self._rewrite(target, lines)
+        report = verify_against_anchors(temp_ledger, target)
+        assert not report.ok and any("digest" in problem for problem in report.problems)
+
+    def test_deleting_or_reordering_anchors_is_caught(
+        self, temp_ledger: LedgerStore, target: Any
+    ) -> None:
+        from cloakroom.ledger.anchoring import verify_against_anchors
+
+        lines = self._three_anchors(temp_ledger, target)
+        self._rewrite(target, [lines[0], lines[2]])
+        removed = verify_against_anchors(temp_ledger, target)
+        assert not removed.ok and any("follow" in problem for problem in removed.problems)
+        self._rewrite(target, [lines[1], lines[0], lines[2]])
+        assert not verify_against_anchors(temp_ledger, target).ok
+
+    def test_a_forged_signature_or_a_different_key_is_caught(
+        self, temp_ledger: LedgerStore, target: Any
+    ) -> None:
+        from cloakroom.ledger.anchoring import verify_against_anchors
+
+        lines = self._three_anchors(temp_ledger, target)
+        record = json.loads(lines[0])
+        record["signature"] = "00" * 64
+        lines[0] = json.dumps(record, sort_keys=True, separators=(",", ":"))
+        self._rewrite(target, lines)
+        assert any(
+            "signature" in problem
+            for problem in verify_against_anchors(temp_ledger, target).problems
+        )
+
+    def test_anchors_signed_by_another_key_do_not_verify(
+        self, temp_ledger: LedgerStore, target: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from cloakroom.ledger.anchoring import verify_against_anchors
+
+        self._three_anchors(temp_ledger, target)
+        monkeypatch.setattr(signing, "_SIGNING_KEY", Ed25519PrivateKey.generate())
+        report = verify_against_anchors(temp_ledger, target)
+        assert not report.ok and any("signature" in problem for problem in report.problems)
+
+    def test_it_will_not_extend_a_broken_anchor_file(
+        self, temp_ledger: LedgerStore, target: Any
+    ) -> None:
+        from cloakroom.ledger.anchoring import AnchorError, anchor_ledger
+
+        lines = self._three_anchors(temp_ledger, target)
+        self._rewrite(target, [lines[0], lines[2]])
+        self._fill(temp_ledger, 2)
+        with pytest.raises(AnchorError) as caught:
+            anchor_ledger(temp_ledger, target)
+        assert "will not be extended" in caught.value.reason
+
+    def test_garbage_in_the_anchor_file_is_reported_not_raised_by_verification(
+        self, temp_ledger: LedgerStore, target: Any
+    ) -> None:
+        from cloakroom.ledger.anchoring import verify_against_anchors
+
+        self._fill(temp_ledger, 2)
+        target.path.parent.mkdir(parents=True, exist_ok=True)
+        target.path.write_text("this is not json\n", encoding="utf-8")
+        report = verify_against_anchors(temp_ledger, target)
+        assert not report.ok and report.anchors == 0
+
+    def test_removing_the_newest_anchors_cannot_be_seen_from_the_file_alone(
+        self, temp_ledger: LedgerStore, target: Any
+    ) -> None:
+        """A stated limit, pinned: this is why the target should be append-only elsewhere."""
+        from cloakroom.ledger.anchoring import verify_against_anchors
+
+        lines = self._three_anchors(temp_ledger, target)
+        self._rewrite(target, lines[:2])
+        report = verify_against_anchors(temp_ledger, target)
+        assert report.ok and report.anchors == 2
+
+    @pytest.mark.asyncio
+    async def test_the_periodic_anchorer_checkpoints_and_never_raises(
+        self, temp_ledger: LedgerStore, target: Any
+    ) -> None:
+        from cloakroom.ledger.anchoring import PeriodicAnchorer, verify_against_anchors
+
+        self._fill(temp_ledger, 3)
+        anchorer = PeriodicAnchorer(temp_ledger, target, 0.05)
+        anchorer.start()
+        assert anchorer.anchored == 1, "one checkpoint is taken at start"
+        self._fill(temp_ledger, 2)
+        async with asyncio.timeout(10):
+            while anchorer.anchored < 2:
+                await asyncio.sleep(0.05)
+        self._fill(temp_ledger, 1)
+        await anchorer.stop()
+        assert anchorer.anchored >= 3, "and a last one on the way out"
+        assert verify_against_anchors(temp_ledger, target).ok
+
+        with closing(sqlite3.connect(temp_ledger._db_path)) as conn, conn:
+            conn.execute("DROP TRIGGER IF EXISTS reject_wal_entries_update")
+            conn.execute("UPDATE wal_entries SET cloaked_args_json = '{\"x\":1}' WHERE seq_no = 1")
+        assert anchorer.anchor_once() is None
+        assert anchorer.last_error is not None and "does not verify" in anchorer.last_error
+
+    def test_a_non_positive_interval_is_refused(
+        self, temp_ledger: LedgerStore, target: Any
+    ) -> None:
+        from cloakroom.ledger.anchoring import AnchorError, PeriodicAnchorer
+
+        with pytest.raises(AnchorError):
+            PeriodicAnchorer(temp_ledger, target, 0)
+
+
+class TestConcurrentAnchoring:
+    """Shutdown cancels the periodic task but not a checkpoint already running in a thread."""
+
+    def test_two_checkpoints_at_once_never_break_the_anchor_chain(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from cloakroom.ledger.anchoring import FileAnchor, PeriodicAnchorer, verify_against_anchors
+
+        ledger = LedgerStore(tmp_path / "ledger.db", reuse_connection=True)
+        try:
+            for _ in range(3):
+                ledger.append_transition(_make_draft())
+            target = FileAnchor(tmp_path / "anchors.jsonl")
+            real_read = FileAnchor.read
+            barrier = threading.Barrier(2, timeout=10)
+
+            def slow_read(self: FileAnchor) -> list[Any]:
+                anchors = real_read(self)
+                with suppress(threading.BrokenBarrierError):
+                    barrier.wait()  # both threads have read the same anchors before either writes
+                return anchors
+
+            monkeypatch.setattr(FileAnchor, "read", slow_read)
+            anchorer = PeriodicAnchorer(ledger, target, 60)
+            threads = [threading.Thread(target=anchorer.anchor_once) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=30)
+            monkeypatch.setattr(FileAnchor, "read", real_read)
+            report = verify_against_anchors(ledger, target)
+            assert report.ok, report.problems
+            assert len(target.read()) == 1, "the second checkpoint saw the first and did nothing"
+        finally:
+            ledger.close()
+
+    def test_a_stale_writer_cannot_append_to_a_moved_on_file(self, tmp_path: Path) -> None:
+        """A second process that read the file earlier must not extend a chain that has moved on."""
+        from cloakroom.ledger.anchoring import AnchorError, FileAnchor, anchor_ledger
+
+        ledger = LedgerStore(tmp_path / "ledger.db")
+        target = FileAnchor(tmp_path / "anchors.jsonl")
+        ledger.append_transition(_make_draft())
+        stale = anchor_ledger(ledger, target)
+        assert stale is not None
+        ledger.append_transition(_make_draft())
+        anchor_ledger(ledger, target)  # the chain moves on
+        with pytest.raises(AnchorError) as caught:
+            target.append(stale)  # an old record whose predecessor is no longer the newest
+        assert "changed" in caught.value.reason
+        assert len(target.read()) == 2

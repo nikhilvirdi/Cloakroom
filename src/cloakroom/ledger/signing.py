@@ -74,6 +74,14 @@ def _get_signing_key(*, create: bool) -> Ed25519PrivateKey:
         raise LedgerError() from None
 
 
+def public_key_id() -> str:
+    """A short, non-secret identifier of the ledger's public signing key."""
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    raw = _get_signing_key(create=False).public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
 def compute_entry_hash(entry: Mapping[str, object]) -> str:
     """Authenticate every persisted field except the hash and its signature."""
     fields = {

@@ -101,10 +101,24 @@ Notes for the integration owner (C-03):
 - Crash testing here is a process kill. A power loss or OS crash is not exercised, though no commit was made less durable.
 - Windows only.
 
-#### B-09: OS Confinement & Anchoring
-**Status:** NOT STARTED  
-**Branch:** —  
-**Description:** Implement OS-level confinement
+#### B-09: OS Confinement & External Checkpoint Anchoring
+**Status:** DONE ON `feature/stage5-hardening` (not yet merged); macOS and Linux enforcement NOT ESTABLISHED
+**Description:** Opt-in OS confinement of downstream servers, and signed ledger checkpoints kept outside the ledger
+
+**Decisions (user-approved).** Confinement is generators plus fail-closed: pure functions build the macOS `sandbox-exec` profile and the Linux `bwrap` command, tested on any OS; a server is spawned confined only on macOS or Linux; it is off by default and opt-in per server; `required` on a platform that cannot confine (Windows) refuses to start the server and never runs it unconfined. Anchoring targets an append-only file path (works on Windows with no extra tools); git is not used.
+
+**Confinement (`gateway/confinement.py`, `gateway/client_pool.py`).**
+- Linux: `bwrap` starts from an empty filesystem and gains only the listed roots; `--unshare-all` (no network unless `network: host`), `--die-with-parent`, `--new-session`, and a cleared environment rebuilt from the pool's allowlist, so `~/.cloak`, the daemon's socket and a secret-service address are not reachable.
+- macOS: a `(deny default)` profile with allowances for the listed roots, explicit denials of `~/.cloak`, extra paths and the keychain services placed last so they win, and `(deny network*)` unless `network: host`.
+- A root that contains or sits inside a protected path, a relative path, a path with control characters, and `/` are refused; quotes in a path are escaped in the profile.
+- `ServerSpec.confinement` is applied in `ClientPool._spawn` before any process is created; a refusal becomes a `DispatcherError` and the server never starts. `servers.yaml` accepts a `confinement:` block (invalid blocks are rejected, not ignored). Documented in `docs/CONFIGURATION.md`.
+- Tests: 28 generator, pool and escape-test cases (27 run on Windows, 1 skipped) plus 5 configuration cases, all passing on Windows. **The hostile-server escape test (reads the vault, connects to a Unix socket and to the Control Room's loopback port) is written but skipped on Windows. It has not been run against `sandbox-exec` or `bwrap`, so whether those tools enforce the generated rules is NOT ESTABLISHED.** The macOS profile in particular is a conservative baseline written without a Mac and may need allowances to let some servers start.
+- `network: host` makes the host's loopback, and so the Control Room, reachable from the server; the Control Room's own login still applies, but it is the one configuration that weakens the isolation.
+
+**Anchoring (`ledger/anchoring.py`).** `cloak daemon --anchor-file PATH` appends a signed checkpoint (sequence number and hash of the newest entry) at start, every `--anchor-interval` seconds, and at shutdown; `cloak anchor` writes one by hand; `cloak verify --anchor-file PATH` checks them. Each record carries the digest of the one before it and is signed with the ledger key, so an edited, deleted or reordered record is detected. Checking the ledger against its anchors catches a ledger swapped for another valid one and a ledger rolled back. It refuses to anchor a ledger that does not verify or is behind its latest anchor, and refuses to extend a broken anchor file. Tests: 15 unit tests (each run in both connection modes, 30 cases), 2 CLI tests and an end-to-end stage in which a swapped ledger passes plain `cloak verify` and is caught by `verify --anchor-file`.
+- **Limits, stated and pinned by a test.** Removing the newest records from the end of the file cannot be seen from the file alone, so the target must be on a separate medium or an append-only share. An attacker who also holds the signing key can forge both. The file is only as append-only as its location.
+
+**Also.** Added `LedgerStore.tail()` and `entry_hash_at()` and `signing.public_key_id()`.
 
 #### B-10: Control Room UI Polish
 **Status:** NOT STARTED  

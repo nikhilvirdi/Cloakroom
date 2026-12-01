@@ -5,5 +5,11 @@ servers:
   documents:
     command: python
     args: ["-m", "paperwork.documents", "~/ExamplePaperwork"]
+    # Opt-in OS confinement (macOS sandbox-exec, Linux bubblewrap; refused on Windows):
+    # confinement:
+    #   mode: required
+    #   workspace: ["~/ExamplePaperwork"]
+    #   read_only: []
+    #   network: none
 relations:
   mail_drafts.create_draft: [contacts.lookup_email]

@@ -74,7 +74,14 @@ def _build_parser() -> _Parser:
     _add_root(undo)
 
     verify = commands.add_parser("verify", help="verify the execution ledger's signed chain")
+    verify.add_argument(
+        "--anchor-file", metavar="PATH", help="also check the ledger against this anchor file"
+    )
     _add_root(verify)
+
+    anchor = commands.add_parser("anchor", help="append one signed ledger checkpoint to a file")
+    anchor.add_argument("--anchor-file", required=True, metavar="PATH")
+    _add_root(anchor)
 
     key = commands.add_parser("key", help="vault key maintenance (cloakd must be stopped)")
     key_commands = key.add_subparsers(dest="key_command", required=True)
@@ -134,6 +141,12 @@ def _add_daemon_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--control-room-port", type=int, default=8765, metavar="PORT")
     parser.add_argument("--no-control-room", action="store_true")
     parser.add_argument("--mode", choices=("native", "facade", "auto"), default="native")
+    parser.add_argument(
+        "--anchor-file",
+        metavar="PATH",
+        help="append signed ledger checkpoints here (use a location the ledger owner cannot rewrite)",
+    )
+    parser.add_argument("--anchor-interval", type=float, default=300.0, metavar="SECONDS")
 
 
 def _paths(args: argparse.Namespace) -> RuntimePaths:
@@ -287,6 +300,8 @@ def _command_daemon(args: argparse.Namespace) -> int:
         config_dir=_config_dir(args, paths),
         control_room_port=None if args.no_control_room else args.control_room_port,
         mode=args.mode,
+        anchor_path=Path(args.anchor_file).absolute() if args.anchor_file else None,
+        anchor_interval_seconds=args.anchor_interval,
     )
     try:
         asyncio.run(run_cloakd(paths, options))
@@ -329,12 +344,27 @@ def _command_verify(args: argparse.Namespace) -> int:
     from cloakroom.pipeline.maintenance import verify_ledger
 
     try:
-        ok, message = verify_ledger(_paths(args))
+        anchor = Path(args.anchor_file).absolute() if args.anchor_file else None
+        ok, message = verify_ledger(_paths(args), anchor)
     except CloakroomError:
         print("verify: the ledger could not be read.", file=sys.stderr)
         return 1
     print(message, file=sys.stdout if ok else sys.stderr)
     return 0 if ok else 1
+
+
+def _command_anchor(args: argparse.Namespace) -> int:
+    from cloakroom.pipeline.maintenance import MaintenanceError, anchor_ledger_now
+
+    try:
+        print(anchor_ledger_now(_paths(args), Path(args.anchor_file).absolute()))
+    except MaintenanceError as error:
+        print(f"anchor: {error.reason}", file=sys.stderr)
+        return 1
+    except CloakroomError:
+        print("anchor: the ledger could not be read.", file=sys.stderr)
+        return 1
+    return 0
 
 
 def _command_replay(args: argparse.Namespace) -> int:
@@ -441,6 +471,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _command_verify(args)
         case "replay":
             return _command_replay(args)
+        case "anchor":
+            return _command_anchor(args)
         case _:
             return _maintenance(args)
 

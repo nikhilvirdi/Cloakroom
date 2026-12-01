@@ -94,12 +94,27 @@ class Settings(LoggingSettings):
     )
 
 
+class ServerConfinement(_YamlModel):
+    """Opt-in OS confinement for one downstream server (macOS sandbox-exec, Linux bubblewrap).
+
+    ``mode: required`` means the server is started confined or not at all; there is no
+    best-effort mode, and Windows cannot confine, so ``required`` refuses there.
+    """
+
+    mode: Literal["off", "required"] = "off"
+    workspace: list[NonBlank] = Field(default_factory=list, repr=False, exclude=True)
+    read_only: list[NonBlank] = Field(default_factory=list, repr=False, exclude=True)
+    network: Literal["none", "host"] = "none"
+    deny: list[NonBlank] = Field(default_factory=list, repr=False, exclude=True)
+
+
 class Server(_YamlModel):
     command: NonBlank = Field(repr=False, exclude=True)
     args: list[StrictStr] = Field(default_factory=list, repr=False, exclude=True)
     effects: dict[NonBlank, EffectClass] = Field(default_factory=dict, repr=False, exclude=True)
     # Where this server's files live; R2 snapshot targets resolve under it. No root, no R2.
     snapshot_root: NonBlank | None = Field(default=None, repr=False, exclude=True)
+    confinement: ServerConfinement | None = Field(default=None, repr=False, exclude=True)
 
 
 class Servers(_YamlModel):

@@ -8,6 +8,7 @@ executing anything, and only then does the daemon accept hosts. ``stop`` closes 
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -29,6 +30,8 @@ from cloakroom.controlroom import (
 from cloakroom.errors import GatewayError
 from cloakroom.gateway import CloakDaemon
 from cloakroom.gateway.client_pool import ClientPool, ServerSpec
+from cloakroom.gateway.confinement import ConfinementMode, ConfinementPolicy, NetworkAccess
+from cloakroom.ledger.anchoring import FileAnchor, PeriodicAnchorer
 from cloakroom.pipeline.compose import Composed, compose_pipeline
 from cloakroom.pipeline.hooks import (
     LateCardContext,
@@ -49,6 +52,9 @@ class RuntimeOptions:
     config_dir: Path | None = None
     control_room_port: int | None = DEFAULT_PORT  # None leaves the Control Room off
     mode: Literal["native", "facade", "auto"] = "native"
+    # Where signed ledger checkpoints are appended. Off unless a path is given.
+    anchor_path: Path | None = None
+    anchor_interval_seconds: float = 300.0
 
 
 def load_credential_names(config_dir: Path | None) -> dict[str, tuple[str, ...]]:
@@ -71,8 +77,21 @@ def server_specs(
     specs: dict[str, ServerSpec] = {}
     roots: dict[str, Path] = {}
     for server_id, server in configuration.servers.servers.items():
+        confinement = None
+        if server.confinement is not None:
+            setting = server.confinement
+            confinement = ConfinementPolicy(
+                ConfinementMode(setting.mode),
+                tuple(os.path.expanduser(p) for p in setting.workspace),
+                tuple(os.path.expanduser(p) for p in setting.read_only),
+                NetworkAccess(setting.network),
+                tuple(os.path.expanduser(p) for p in setting.deny),
+            )
         specs[server_id] = ServerSpec(
-            server.command, tuple(server.args), credentials=credentials.get(server_id, ())
+            server.command,
+            tuple(server.args),
+            credentials=credentials.get(server_id, ()),
+            confinement=confinement,
         )
         if server.snapshot_root is not None:
             roots[server_id] = Path(server.snapshot_root).expanduser()
@@ -91,6 +110,7 @@ class CloakdRuntime:
     daemon: CloakDaemon | None = None
     control_room: ControlRoomServer | None = None
     approvals: ControlRoomApprovals | None = None
+    anchorer: PeriodicAnchorer | None = None
     recovered: int = 0
     resumed: int = 0
 
@@ -153,6 +173,13 @@ class CloakdRuntime:
                     deps, secret_path=self.secret_path, port=self.options.control_room_port
                 )
                 await self.control_room.start()
+            if self.options.anchor_path is not None:
+                self.anchorer = PeriodicAnchorer(
+                    composed.ledger,
+                    FileAnchor(self.options.anchor_path),
+                    self.options.anchor_interval_seconds,
+                )
+                self.anchorer.start()  # one checkpoint now, then one every interval
         except BaseException:
             await self.stop()
             raise
@@ -161,6 +188,9 @@ class CloakdRuntime:
         control_room, self.control_room = self.control_room, None
         daemon, self.daemon = self.daemon, None
         composed, self.composed = self.composed, None
+        anchorer, self.anchorer = self.anchorer, None
+        if anchorer is not None:
+            await anchorer.stop()  # a last checkpoint, while the ledger is still open
         if control_room is not None:
             await control_room.stop()
         if daemon is not None:

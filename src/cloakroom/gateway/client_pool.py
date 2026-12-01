@@ -6,11 +6,12 @@ import asyncio
 import json
 import math
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
 
+from cloakroom.configuration.paths import RuntimePaths
 from cloakroom.errors import DispatcherError, ErrorCode
 from cloakroom.gateway._credentials import keychain_lookup
 from cloakroom.gateway._frames import (
@@ -20,6 +21,7 @@ from cloakroom.gateway._frames import (
     decode_downstream_frame,
     encode,
 )
+from cloakroom.gateway.confinement import ConfinementError, ConfinementPolicy, confine
 from cloakroom.gateway.protocol import (
     BLOCKED_METHODS,
     METHOD_NOT_FOUND,
@@ -89,6 +91,9 @@ class ServerSpec:
     cwd: str | None = None
     env: Mapping[str, str] = field(default_factory=dict)
     credentials: tuple[str, ...] = ()  # env var names resolved lazily from the keychain
+    # Opt-in OS confinement. ``None`` or mode ``off`` launches the server as before; mode
+    # ``required`` wraps it in macOS sandbox-exec or Linux bubblewrap, or refuses to start it.
+    confinement: ConfinementPolicy | None = None
 
 
 @dataclass(slots=True)
@@ -126,8 +131,13 @@ class ClientPool:
         on_progress: ProgressCallback | None = None,
         on_tools_changed: ToolsChangedCallback | None = None,
         base_env: Mapping[str, str] | None = None,
+        protected_paths: Sequence[str] | None = None,
     ) -> None:
         self._servers = dict(servers)
+        # What a confined server must never reach. Defaults to the profile directory (~/.cloak).
+        self._protected = (
+            [str(RuntimePaths().root)] if protected_paths is None else list(protected_paths)
+        )
         self._credentials = credentials
         self._startup_timeout = startup_timeout
         self._request_timeout = request_timeout
@@ -234,18 +244,29 @@ class ClientPool:
     async def _spawn(self, server_id: str, spec: ServerSpec) -> _Connection:
         try:
             env = self._environment(server_id, spec)
-            process = await asyncio.create_subprocess_exec(
+            # Refuses, before any process exists, a server that must be confined and cannot be.
+            launch = confine(
                 spec.command,
-                *spec.args,
+                spec.args,
+                env,
+                spec.confinement,
+                protected=self._protected,
+                cwd=spec.cwd,
+            )
+            process = await asyncio.create_subprocess_exec(
+                launch.command,
+                *launch.args,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
-                env=env,
+                env=dict(launch.env),
                 cwd=spec.cwd,
                 limit=MAX_FRAME_BYTES,
             )
         except DispatcherError:
             raise
+        except ConfinementError:
+            raise DispatcherError() from None
         except Exception:
             raise DispatcherError() from None
         conn = _Connection(server_id, process)

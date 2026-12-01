@@ -992,6 +992,22 @@ class LedgerStore:
 
         return _verify_chain(entries)
 
+    def tail(self) -> tuple[int, str] | None:
+        """Sequence number and hash of the newest entry, or ``None`` for an empty ledger."""
+        with self._read() as conn:
+            row = conn.execute(
+                "SELECT seq_no, entry_hash FROM wal_entries ORDER BY seq_no DESC LIMIT 1"
+            ).fetchone()
+        return None if row is None else (int(row["seq_no"]), str(row["entry_hash"]))
+
+    def entry_hash_at(self, seq_no: int) -> str | None:
+        """Hash of the entry at a sequence number, or ``None`` if the ledger has none there."""
+        with self._read() as conn:
+            row = conn.execute(
+                "SELECT entry_hash FROM wal_entries WHERE seq_no = ?", (seq_no,)
+            ).fetchone()
+        return None if row is None else str(row["entry_hash"])
+
     def get_trusted_contacts(self) -> frozenset[str]:
         """Retrieve user-promoted trusted contact addresses.
 
