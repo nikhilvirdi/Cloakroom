@@ -139,6 +139,22 @@ This avoids requiring users to reconfigure every server manually. The command mu
 
 The design no longer depends on Apple Silicon, MLX or a local generative model. The choice between the two Aho-Corasick libraries and exact dependency versions has not been finalised.
 
+## Ledger port queries for the execution pipeline
+
+**Status:** accepted (C-02 follow-up). **Affects:** `ports/ledger.py` (Dev C), `ledger/` (Dev B).
+
+The nine-stage pipeline needs to read the signed ledger in ways the frozen `LedgerPort` did not expose, so it was typed against the concrete `LedgerStore`. The port gains five additive, backward-compatible methods and the pipeline depends on the port again:
+
+| Method | Reason |
+| --- | --- |
+| `check_inflight_retry` | Find the unresolved entry for a retried transport request |
+| `committed_r2_entries(tx_id)` | Undo a transaction after a restart, without in-memory history |
+| `get_entry(entry_id)` | `inspect_status` reports outcomes and retained cloaked results |
+| `open_approvals()` | Resume deferred approvals after a restart and feed the Control Room |
+| `rebind_prepared(old, new)` | Keep an approval valid when the vault revision advances while it waits |
+
+`rebind_prepared` is the only method that changes authorization state. It is allowed only for an approval-bound entry that is unexpired and not dispatched, and only when the re-hydrated payload hash is identical and the vault generation is unchanged. The approval binds the hash of the exact bytes, not the vault revision, so this cannot widen what was approved. Each method lands with its own tests in a separate commit.
+
 ## Decisions requiring verification
 
 | Item | What remains to be established |

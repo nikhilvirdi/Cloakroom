@@ -42,7 +42,6 @@ from cloakroom.errors import (
 from cloakroom.gateway.client_pool import DownstreamError, UncertainOutcomeError
 from cloakroom.gateway.protocol import GATEWAY_ERROR, INVALID_PARAMS, ProtocolError, RequestContext
 from cloakroom.gateway.protocol import Session as GatewaySession
-from cloakroom.ledger import LedgerStore
 from cloakroom.policy.egress import extract_destinations
 from cloakroom.policy.taint import TaintTracker
 from cloakroom.ports import (
@@ -55,6 +54,7 @@ from cloakroom.ports import (
     HydratedPreview,
     HydratorPort,
     Integrity,
+    LedgerPort,
     PinStatus,
     PolicyAction,
     PolicyPort,
@@ -238,7 +238,7 @@ class Pipeline:
         servers: tuple[str, ...],
         registry: RegistryPort,
         policy: PolicyPort,
-        ledger: LedgerStore,
+        ledger: LedgerPort,
         snapshots: SnapshotPort,
         vault: VaultPort,
         restricted: RestrictedHydrationPort,

@@ -18,7 +18,7 @@ from cloakroom.ports.execution import (
     _valid_text,
 )
 from cloakroom.ports.payload import CheckedJson, is_sha256
-from cloakroom.ports.types import WalEntry, WalStatus
+from cloakroom.ports.types import RequestId, WalEntry, WalStatus
 
 
 class ReservationStatus(StrEnum):
@@ -144,6 +144,10 @@ class LedgerPort(Protocol):
         ],
     ) -> WalEntry:
         """Append the verified result of a compensation attempt on a committed entry."""
+        ...
+
+    def check_inflight_retry(self, session_id: str, jsonrpc_req_id: RequestId) -> WalEntry | None:
+        """Return the latest unresolved R2-R4 entry for this transport request, if any."""
         ...
 
     def recover_on_startup(self) -> list[WalEntry]:
