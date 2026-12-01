@@ -8,7 +8,7 @@
 ### Stage 1: Core Foundations
 
 #### B-01: Append-Only WAL Ledger
-**Status:** UNIT TESTED  
+**Status:** PR READY  
 **Branch:** feature/dev-b/b01-wal-ledger  
 **Description:** Implement signed ledger with crash recovery
 
