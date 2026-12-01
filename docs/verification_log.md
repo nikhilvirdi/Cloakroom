@@ -105,7 +105,22 @@
   - WAL-mode databases, other filesystems, and larger or longer runs: NOT ESTABLISHED.
 
 #### Task 6: Durability Latency Measurement
-- **Verdict:** NOT ESTABLISHED. The task specifies macOS with `fullfsync`; only Windows was available. No latency figures are claimed.
+- **Verdict at C-03 (kept):** NOT ESTABLISHED. The task specifies macOS with `fullfsync`; only Windows was available.
+- **Re-recorded at C-04 (2026-12-02), Windows only.**
+- **Method:** `benchmarks/eval_transactions_latency.py --sync-contrast`, one run at default sizes, through the production composition root with an isolated vault and ledger key. Raw output: `benchmarks/results/transactions_latency.json` and `.csv`, with provenance in `benchmarks/results/README.md`.
+- **Observation, `synchronous=FULL` (the ledger's real setting), 100 samples each, nearest-rank, milliseconds:**
+
+  | Class | p50 | p95 | p99 | Failed samples |
+  | --- | --- | --- | --- | --- |
+  | R0 | 685 | 1177 | 1395 | 0 |
+  | R2, AES-GCM sealed copy of a 64 KiB file | 2103 | 3680 | 5850 | 0 |
+  | R4 (loopback SMTP, instant approval) | 3963 | 5533 | 7371 | 0 |
+
+  With 100 samples p99 is effectively the slowest sample. A non-production `synchronous=OFF` contrast run gave figures of the same order and no clear difference, so no durability-cost conclusion is drawn.
+- **Observation, other measurements in the same run:** 5 of 5 hard-killed processes recovered as `UNCERTAIN` with a verifying chain and nothing resent; 20 of 20 external-edit-then-undo trials reported `CONFLICT_STALE_STATE` with 0 clobbered (Wilson 95% upper bound 16.1%); single-argument replay mutations were detected at the exact index in 4 of 4 cases (a small sample).
+- **Not established:** R2 reflink latency (no reflink on Windows), `fullfsync` ON and OFF (a macOS-only pragma), and any POSIX or macOS figure.
+- **Caveat on the figures:** a 20-sample smoke run on the same machine, not committed, gave much lower medians (R0 about 213 ms, R4 about 857 ms). Why this run is slower (ledger growth during the run, machine load, or something else) was not investigated and is `NOT ESTABLISHED`. These are measurements of one run on one machine, not a performance budget.
+- **Verdict:** measured for Windows as above; `NOT ESTABLISHED` for macOS `fullfsync` and for reflink.
 
 ---
 

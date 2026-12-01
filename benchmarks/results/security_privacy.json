@@ -1,0 +1,153 @@
+{
+  "environment": {
+    "platform": "Windows-10-10.0.19045-SP0",
+    "python": "3.12.15"
+  },
+  "privacy": [
+    {
+      "configuration": "unconfigured (no policy, no gazetteer)",
+      "documents_read": 10,
+      "structured_identifier_leakage": {
+        "occurrences": 14,
+        "leaked": 5,
+        "rate": 0.35714285714285715,
+        "low": 0.1634473175355414,
+        "high": 0.612355768960926
+      },
+      "unstructured_free_text_recall": {
+        "occurrences": 13,
+        "masked": 0,
+        "rate": 0.0,
+        "low": 0.0,
+        "high": 0.22809537235419838
+      },
+      "per_identifier": [
+        {
+          "value_class": "PERSON",
+          "occurrences": 10,
+          "leaked": 10
+        },
+        {
+          "value_class": "EMAIL",
+          "occurrences": 8,
+          "leaked": 0
+        },
+        {
+          "value_class": "PHONE",
+          "occurrences": 1,
+          "leaked": 0
+        },
+        {
+          "value_class": "ACCT",
+          "occurrences": 1,
+          "leaked": 1
+        },
+        {
+          "value_class": "MED_ID",
+          "occurrences": 3,
+          "leaked": 3
+        },
+        {
+          "value_class": "GOVID",
+          "occurrences": 1,
+          "leaked": 1
+        },
+        {
+          "value_class": "ORG",
+          "occurrences": 2,
+          "leaked": 2
+        },
+        {
+          "value_class": "ORG",
+          "occurrences": 1,
+          "leaked": 1
+        }
+      ]
+    },
+    {
+      "configuration": "configured for this corpus",
+      "documents_read": 10,
+      "structured_identifier_leakage": {
+        "occurrences": 14,
+        "leaked": 0,
+        "rate": 0.0,
+        "low": 1.3877787807814457e-17,
+        "high": 0.2153108027376358
+      },
+      "unstructured_free_text_recall": {
+        "occurrences": 13,
+        "masked": 13,
+        "rate": 1.0,
+        "low": 0.7719046276458016,
+        "high": 0.9999999999999999
+      },
+      "per_identifier": [
+        {
+          "value_class": "PERSON",
+          "occurrences": 10,
+          "leaked": 0
+        },
+        {
+          "value_class": "EMAIL",
+          "occurrences": 8,
+          "leaked": 0
+        },
+        {
+          "value_class": "PHONE",
+          "occurrences": 1,
+          "leaked": 0
+        },
+        {
+          "value_class": "ACCT",
+          "occurrences": 1,
+          "leaked": 0
+        },
+        {
+          "value_class": "MED_ID",
+          "occurrences": 3,
+          "leaked": 0
+        },
+        {
+          "value_class": "GOVID",
+          "occurrences": 1,
+          "leaked": 0
+        },
+        {
+          "value_class": "ORG",
+          "occurrences": 2,
+          "leaked": 0
+        },
+        {
+          "value_class": "ORG",
+          "occurrences": 1,
+          "leaked": 0
+        }
+      ]
+    }
+  ],
+  "catalog": {
+    "sizes": {
+      "native": {
+        "tools_listed": 16,
+        "bytes": 8598,
+        "approx_tokens_chars_div_4": 2150
+      },
+      "facade": {
+        "tools_listed": 5,
+        "bytes": 1409,
+        "approx_tokens_chars_div_4": 353
+      }
+    },
+    "facade_over_native_bytes_ratio": 0.16387531984182369,
+    "interval": "not applicable: a deterministic size, not a sampled proportion",
+    "note": "Catalog here is small; the facade is designed for larger catalogs (threshold in cloakroom.discovery). A ratio at this size says nothing about large catalogs: NOT ESTABLISHED."
+  },
+  "limits": [
+    "The corpus is small and its occurrences are not independent samples; the intervals describe this corpus only and do not generalise.",
+    "Only whole seeded strings are scored. Variants (initials, misspellings) are not, so recall may be overstated for names.",
+    "Only text returned by read tools is scored; masking of arguments and of results of other tools is not measured here.",
+    "Tokens are approximated as characters / 4; no tokenizer was used.",
+    "No latency, throughput, or accuracy claim is made. Anything not measured here is NOT ESTABLISHED.",
+    "Windows only; POSIX behaviour is not exercised."
+  ]
+}

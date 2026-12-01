@@ -1,7 +1,7 @@
 # Cloakroom Project Progress
 
 **Current Branch:** `integration`  
-**Last Snapshot:** Stage 3 merged and Gate 3 (C-03) wired and verified on `integration` (Windows)
+**Last Snapshot:** Stage 4 merged and the Core MVP release gate (C-04) passed on `integration` (Windows). The release stays on `integration`; nothing is on `main`.
 **Baseline Commit:** `415e167` on `main`
 
 ---
@@ -12,7 +12,7 @@
 
 The hexagonal port interfaces, v2.1 DTOs, zero-torch dependency lock, import-linter boundaries, and developer status files have been established on the `integration` branch.
 
-**Remaining Work:** Stage 4. Linux/macOS-only checks (POSIX symlinks, `FICLONE` reflink, `getpeereid`/`SO_PEERCRED`, Unix-socket IPC) have not run and are skipped on Windows.
+**Remaining Work:** Stage 5 (`A-07`, `B-08`, `B-09`, `B-10`) is open. Linux/macOS-only checks (POSIX symlinks, `FICLONE` reflink, `getpeereid`/`SO_PEERCRED`, Unix-socket IPC) have not run and are skipped on Windows.
 
 ## Gate 1 Integration Status
 
@@ -103,6 +103,38 @@ Merged into `integration` with `--no-ff`, in order A-05, B-05, B-06.
 - `jsonschema` (used by the A-05 schema rewriter) is not declared in `pyproject.toml`, and the Control Room's `static/` assets are not confirmed to be packaged; both need Dev C and user approval.
 - INTERFACE.md calls the approval field `id`; the pipeline and Control Room use `approval_id`.
 - Windows only. POSIX-only checks are skipped by platform markers and were not run.
+
+---
+
+## Stage 4 Task Status
+
+| Task | Owner | Implementation | Integration |
+| --- | --- | --- | --- |
+| A-06 Adaptive red-team suite, privacy/mode benchmark | Dev A | PR READY | VERIFIED |
+| B-07 Cassette replay, durability benchmark | Dev B | PR READY | VERIFIED |
+
+Merged into `integration` with `--no-ff`, in order A-06 (`3b283c4`) then B-07 (`2676c26`). Both were based on `75f573a` with disjoint files, so there were no conflicts. The suite ran after each merge: 956 passed after A-06, 985 after B-07, no new failures.
+
+## MVP Release Gate (C-04)
+
+**Status:** PASSED (Windows only). The Core MVP is complete on `integration`.
+
+**Release decision.** By the user's decision, plan section 6.8 (merge to `main` and tag `v0.2.0-mvp`) is cancelled. The release stays on `integration`, nothing was merged or tagged on `main`, and no tag was created (see the ADR in `docs/DECISIONS.md`). A later release to `main` needs a new decision.
+
+**What C-04 added**
+- `cloak replay export|strict|diff` in `src/cloakroom/cli.py`, with glue in `src/cloakroom/pipeline/replay_support.py`. Export refuses the whole cassette if any scanner flags raw private data; `strict` and `diff` exit non-zero on a regression. Covered by `tests/integration/test_cli_replay.py` (9 tests).
+- Raw benchmark outputs committed under `benchmarks/results/` with provenance in its README. Verification Task 6 re-recorded in `docs/verification_log.md`: Windows latencies measured, macOS `fullfsync` and reflink `NOT ESTABLISHED`.
+- README audit: added a status and verified-scope section (Windows only, host compatibility not established, OS confinement deferred to the Production Baseline); corrected the retrieval claim (BM25 only, no embeddings), the Paperwork Pack table, the command list, and the evaluation section.
+- The latency script now counts failed samples by code and leaves them out of the percentiles instead of aborting a long run.
+
+**Gates (Windows).** `ruff check`, `ruff format --check`, `mypy src`, `mypy tests` and the four import-linter contracts pass. `pytest tests/unit tests/security tests/integration -W error`: 994 passed, 7 skipped (baseline 950 passed, 7 skipped), 0 new failures. `uv build` succeeds with `uv_build` installed in the venv and `--no-build-isolation`; the isolated build fails on this machine with a Windows file-lock error in uv's cache (environment, not code). A fresh venv built from hash-locked runtime and dev requirements plus the built wheel ran the Medical Bill end-to-end test three times, 5 of 5 stages passing each time.
+
+**Known flaky test.** `tests/unit/test_paperwork_servers.py` has intermittently timed out on the scripted host's fixed 5 s read while a server cold-starts, twice under full-suite load (once in `test_inbox_...`, once in `test_documents_server_happy_path`). It passes alone and in the exact baseline command. It is Dev B's, and it is not fixed.
+
+**Open items carried forward**
+- Everything listed under Gate 3, plus: the replay virtual server compares cloaked arguments, so replaying a live agent through `compose_pipeline` is not wired; the export has no scanner built on the cloak engine's tripwire.
+- The latency figures are one Windows run; a smoke run on the same machine gave much lower medians and the cause is not established.
+- Windows only. POSIX and macOS checks are skipped and unrun.
 
 ---
 
@@ -277,7 +309,7 @@ All four Stage 0 Pre-Flight alignment decisions have been documented in `docs/ve
 | **Tool Discovery & Tool Cards** ([src/cloakroom/discovery/__init__.py](src/cloakroom/discovery/__init__.py)) | 1-line stub docstring | A-05: BM25 hybrid retrieval, schema rewriting |
 | **Tool Effect Policy & Approval Engine** ([src/cloakroom/policy/](src/cloakroom/policy/)) | **COMPLETE (A-04, integrated)** | B-05: Control Room approval channel |
 | **Control Room & Event Bus** ([src/cloakroom/controlroom/__init__.py](src/cloakroom/controlroom/__init__.py)) | 1-line stub docstring | B-05: FastAPI/SSE control room, audit log store |
-| **CLI Runtime & Vault Commands** ([src/cloakroom/cli.py](src/cloakroom/cli.py)) | **COMPLETE (C-03)**: `init`, `serve --stdio`, `daemon`, `undo`, `verify`, `key`, `vault`, `check-config` | POSIX verification |
+| **CLI Runtime & Vault Commands** ([src/cloakroom/cli.py](src/cloakroom/cli.py)) | **COMPLETE (C-04)**: `init`, `serve --stdio`, `daemon`, `undo`, `verify`, `key`, `vault`, `replay`, `check-config` | POSIX verification |
 | **Gazetteer Contacts File Ingestion** ([src/cloakroom/cloak/gazetteer.py](src/cloakroom/cloak/gazetteer.py)) | `contacts.source` validated in config schema; not loaded | Parse external contacts files (e.g., `.vcf`) |
 | **Paperwork Pack Servers** ([packs/paperwork/](packs/paperwork/)) | Empty `.gitkeep` directories | B-02, B-06: Implement 5 local MCP servers |
 | **Evaluation & Synthetic Corpus** ([benchmarks/](benchmarks/), [data/synthetic/](data/synthetic/), [tests/fixtures/](tests/fixtures/)) | Empty `.gitkeep` directories | A-06, B-07: Synthetic corpus and benchmarks |
@@ -287,7 +319,7 @@ All four Stage 0 Pre-Flight alignment decisions have been documented in `docs/ve
 
 ## Next Steps
 
-Stage 4 is next and has not been started. Run the Linux/macOS-only checks (symlinks, reflink, peer credentials, Unix-socket IPC) on a POSIX host and record the results here before the MVP gate.
+Stage 5 is open: `A-07` (full AgentDojo and pinning evaluation) and `B-08`, then `B-09` and `B-10`. None has been started. Before any release to `main`, run the Linux/macOS-only checks (symlinks, reflink, peer credentials, Unix-socket IPC) on a POSIX host and record the results here before the MVP gate.
 
 ---
 

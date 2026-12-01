@@ -4,6 +4,15 @@ A local gateway that lets a cloud AI assistant work with your personal files and
 
 Built for wHACKiest 2026 under Track 1: Make MCP Matter (Less Magic, More Utility).
 
+## Status and verified scope
+
+This is the Core MVP. It runs on the `integration` branch and has not been released or tagged on `main`.
+
+- **Verified on Windows only.** The test suite and the Medical Bill end-to-end run were executed on Windows. Behaviour that depends on POSIX (symlink refusal, reflink snapshots, peer-credential checks, Unix-socket IPC) and on macOS (`fullfsync`) has not been exercised, and the matching tests are skipped on Windows.
+- **Host compatibility is not established.** The scripted host in the tests is not Claude Desktop or Cursor. Host timeouts, placeholder rendering and handle usability across models are `NOT ESTABLISHED` (see [docs/verification_log.md](docs/verification_log.md)).
+- **OS-level confinement is not part of this MVP.** Sandboxing downstream servers with `sandbox-exec` (macOS) or `bubblewrap` (Linux) is a Production Baseline item and is deferred. Downstream servers run with the user's own permissions.
+- **Where this README and the code differ, the code and [docs/DECISIONS.md](docs/DECISIONS.md) win.** The MVP is BM25-only (no embedding model, no `torch`). Downstream tools are listed as `server.tool` by default (Native Passthrough); the three-meta-tool facade is opt-in with `cloak daemon --mode facade`. Effects are classed `R0` to `R4`, which the effect-class table below approximates as read, local write and external. The Control Room has four views: approval cards, a timeline with verified undo, a de-cloaked local view, and taint and pin controls.
+
 ## Problem
 
 Some of the most useful things an AI assistant can do involve a person's most sensitive records. Checking a hospital bill against a bank statement, comparing the difference with an insurance policy and drafting a dispute email touches names, account numbers, medical identifiers and money in a single task.
@@ -58,13 +67,14 @@ A local web interface served from the gateway process. It binds to `127.0.0.1` a
 
 Ready-made local MCP servers so the system works out of the box for common paperwork. They read from folders the user chooses.
 
-| Server | Example tools | Effect classes |
+| Server | Tools | Classes |
 | --- | --- | --- |
-| `documents` | `list_files`, `read_text` (PDF, Markdown, text), `search_files` | `read` |
-| `bank` | `query_transactions`, `summarise_period` (CSV export) | `read` |
-| `contacts` | `lookup_contact`, `lookup_email` | `read` |
-| `notes` | `search_notes`, `read_note` | `read` |
-| `mail_drafts` | `create_draft`, `list_drafts`, `send_draft` | `local_write`, `read`, `external` |
+| `documents` | `list_documents`, `read_document`, `write_note`, `archive_document` | `R0`, `R2` |
+| `finance` | `query_claims`, `query_payments`, `claim_balance`, `record_payment`, `update_claim_status` | `R0`, `R2` |
+| `inbox` | `list_messages`, `search_messages`, `read_message` | `R0` (message text is untrusted) |
+| `mail_sender` | `send_mail` (loopback SMTP only) | `R4` |
+
+The curated bindings are in `packs/paperwork/bindings.yaml`, and the synthetic Medical Bill corpus is in `data/synthetic/medical_bill/`.
 
 Cloakroom also wraps unmodified third-party servers. The reference filesystem server is the first test of that, since it shows the gateway needs no change to the servers it protects.
 
@@ -92,7 +102,7 @@ The full interface and tool-card schemas are described in [docs/INTERFACE.md](do
 
 At startup the gateway connects to each configured server as an MCP client, lists its tools and builds a catalog in memory. Each entry holds the tool name, description, parameter schema, effect class and an embedding of its text.
 
-Two rankings are combined. BM25 over the tool text catches exact vocabulary. Embeddings from `all-MiniLM-L6-v2`, a model of roughly 90 MB that runs on CPU, catch paraphrase, so a request about a "bill" still finds a tool described as handling "invoices". Reciprocal rank fusion merges the two lists. A cross-encoder reranker was considered and left out to keep latency and dependencies down.
+The MVP ranks tools with BM25 over the tool text, which catches exact vocabulary and needs no model download or `torch`. Embedding-based retrieval (which would catch paraphrase, such as "bill" finding a tool described as handling "invoices") was considered and is not shipped; an optional backend is an open decision in [docs/DECISIONS.md](docs/DECISIONS.md). Its accuracy is `NOT ESTABLISHED`.
 
 The cards returned to the host are not copies of the downstream definitions. Four things change.
 
@@ -176,7 +186,7 @@ The task, typed without any personal detail:
 
 > Check my latest hospital bill against my bank statement, see whether my insurance notes cover the difference, and draft a dispute email.
 
-All data in this example is synthetic.
+All data in this example is synthetic. It is illustrative of the design and uses tool names from the original plan; the shipped, tested scenario is `tests/integration/test_gate3_medical_bill_e2e.py` with the pack servers listed above.
 
 | Step | What happens |
 | --- | --- |
@@ -266,7 +276,7 @@ The gateway runs as a stdio MCP server started by the host, which is how Claude 
 | Storage | SQLite | Local, embedded, transactional |
 | Encryption | `cryptography` (AES-256-GCM, HMAC-SHA256), `keyring` | Authenticated encryption with the key kept in the OS keychain |
 | Matching | `pyahocorasick` or `ahocorasick_rs` | Fast multi-pattern matching for the gazetteer |
-| Retrieval | `rank-bm25`, `sentence-transformers` | Hybrid ranking on CPU |
+| Retrieval | BM25 (no `sentence-transformers`, no `torch`) | Zero-torch install; an embedding backend is an open decision |
 | Names (optional) | Presidio, spaCy | A second source for names the gazetteer lacks |
 | Testing | pytest, ruff, mypy, GitHub Actions | Tests, lint and type checks on every push |
 
@@ -294,47 +304,53 @@ uv run pytest
 uv build
 ```
 
-### Planned gateway commands
+### Gateway commands
 
-The examples below describe the planned host setup and gateway commands.
-
-Import the servers already configured in Claude Desktop:
+Import the servers already configured in a host (use `--dry-run` first; it changes nothing):
 
 ```bash
-cloakroom init
+uv run cloak init --host claude-desktop --dry-run
 ```
 
-The command backs up the existing host configuration, moves each server into Cloakroom's own `servers.yaml`, and leaves the host with a single entry.
+The command backs up the host configuration, moves each server into Cloakroom's own `servers.yaml`, asks you to trust and pin each tool one at a time, and leaves the host with a single entry.
 
 ```json
 {
   "mcpServers": {
-    "cloakroom": { "command": "cloakroom", "args": ["serve"] }
+    "cloakroom": { "command": "cloak", "args": ["serve", "--stdio", "--host", "claude-desktop"] }
   }
 }
 ```
 
-`init` then offers to build the gazetteer from a contacts file and a short profile. After that, restart the host and chat as usual. Approval cards appear in the Control Room, whose address is printed on the first run.
+`init` has been tested against the host configuration format, not against a running Claude Desktop or Cursor. Approval cards appear in the Control Room, whose address and one-time login secret location are printed when `cloak daemon` starts.
 
 | Command | Purpose |
 | --- | --- |
-| `cloakroom init` | Import host configuration, create `servers.yaml` and a first gazetteer |
-| `cloakroom serve` | Start the gateway. The host runs this. |
-| `cloakroom vault wipe` | Delete all placeholder mappings |
-| `cloakroom vault rotate` | Start a new placeholder numbering |
+| `cloak init` | Import host configuration, pin tools, create `servers.yaml` and a first gazetteer |
+| `cloak serve --stdio` | The bridge a host runs; starts `cloakd` if it is not running |
+| `cloak daemon` | Run `cloakd` and the Control Room (`--mode native\|facade\|auto`) |
+| `cloak undo TX_ID` | Undo a transaction's committed local writes, verified, newest first |
+| `cloak verify` | Check the ledger's signed hash chain |
+| `cloak key rotate` / `cloak key export` | Rewrap data keys; write a passphrase-encrypted recovery image |
+| `cloak vault purge --older-than 30d` | Erase old placeholder mappings |
+| `cloak replay export\|strict\|diff` | Export a cloaked cassette from the ledger and replay a run against it |
+| `cloak check-config` | Validate configuration |
+
+Vault maintenance refuses to run while `cloakd` is running.
 
 See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for server configuration and privacy policies.
 
 ## Evaluation results
 
-No results are reported yet. The evaluation covers the following measurements. Each experiment will have a script in `benchmarks/` and a committed results file.
+Raw outputs from the scripts in `benchmarks/` are committed under [benchmarks/results/](benchmarks/results/). They were produced on one Windows machine, on a very small synthetic corpus, and the proportions carry 95% Wilson intervals that are wide for that reason. They describe this corpus and do not generalise. This README does not restate the figures; read them, with their stated limits, in the files.
 
-| Experiment | Measures |
-| --- | --- |
-| Leak test | Seeded identifiers that reach the host, with and without the gazetteer |
-| Control test | Actions executed without approval |
-| Discovery test | Needed-tool recall and approximate tokens exposed |
-| Overhead | p50 and p95 latency for discovery and the cloak pipeline |
+| Experiment | Script | What it reports |
+| --- | --- | --- |
+| Privacy and mode | `benchmarks/eval_security_privacy.py` | Free-text recall, structured identifier leakage, and catalog size for Native Passthrough versus the BM25 facade, with and without configuration |
+| Transactions and durability | `benchmarks/eval_transactions_latency.py` | Hard-kill crash recovery, concurrent-edit clobber rate, p50, p95 and p99 per effect class, and replay divergence |
+| Red team | `tests/security/test_redteam_suite.py` | Five adaptive attack vectors against the composed pipeline |
+
+Not established: R2 reflink latency, `fullfsync` on and off, any POSIX or macOS figure, discovery accuracy, and behaviour in real hosts.
 
 Tests run at three levels: unit tests (canonicalisation, detectors and checksums, vault, placeholder validation), integration tests with a scripted agent against the Paperwork Pack, and the experiments above. CI runs the first two. See [docs/TESTING.md](docs/TESTING.md).
 
@@ -351,6 +367,9 @@ The gateway fails closed when a cloak stage raises an error or the tripwire cont
 - This reduces exposure. It is not a compliance guarantee.
 - Images and scanned documents are withheld, not read.
 - Downstream servers are trusted to do what their code does. A compromised local machine is outside the threat model.
+- Servers run without OS-level confinement. `sandbox-exec` and `bubblewrap` confinement is a Production Baseline item and is deferred, not shipped.
+- Once a session has read untrusted content it is tainted, and even local reads then need approval. Whether that is the right default is an open question.
+- Only Windows has been verified.
 
 The full threat model is in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 

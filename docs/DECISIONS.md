@@ -196,6 +196,15 @@ The nine-stage pipeline needs to read the signed ledger in ways the frozen `Ledg
 - **Vault maintenance** (`key rotate`, `key export`, `vault purge`) takes cloakd's exclusive daemon lock and refuses while the daemon runs. Backup passphrases are read from the terminal, never from the command line.
 - **`gazetteer.yaml`** is built into the cloak engine by the composition root. Contacts import from the gazetteer's `contacts` source is not wired.
 
+## C-04 release decisions
+
+**Status:** accepted by the user during C-04. **Owner:** Dev C.
+
+- **The MVP release stays on `integration`.** Plan section 6.8 (merge to `main` and tag) is cancelled by the user's decision. Nothing is merged to `main`, no tag is created, and no tag or branch other than `integration` is pushed. The release is recorded in `progress.md` and this file only. A later release to `main` needs a new decision.
+- **`cloak replay`** has three subcommands. `export` writes a cloaked cassette from a ledger (scanners: known protected values from the gazetteer if `--config-dir` is given, email shapes, and digit runs of nine or more; any hit refuses the whole export). `strict` and `diff` replay a second cassette's calls, in order, against a recording (`--against`). Both exit non-zero when the replayed run regressed: any divergence for `strict`; any unseen call or a positive policy-violation delta for `diff`. The glue is `pipeline/replay_support.py`; `replay/` stays free of feature imports.
+- **Benchmark results** are committed as the raw outputs of `benchmarks/eval_security_privacy.py` and `benchmarks/eval_transactions_latency.py`. The scripts refuse to write under `benchmarks/results/`, so Dev C runs them to a scratch path and copies the files. The latency script counts failed samples by error code and leaves them out of the percentiles instead of aborting.
+- **`uv build` needs `uv_build` installed in the venv on this machine** and is run with `--no-build-isolation`, because the isolated build fails extracting its backend into uv's cache with a Windows file-lock error (os error 32). This is an environment workaround; `pyproject.toml` and `uv.lock` are unchanged.
+
 ## Decisions requiring verification
 
 | Item | What remains to be established |

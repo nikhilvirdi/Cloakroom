@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import getpass
+import json
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -95,6 +96,35 @@ def _build_parser() -> _Parser:
     purge.add_argument("--older-than", required=True, metavar="DURATION", help="e.g. 30d, 12h")
     purge.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     _add_root(purge)
+
+    replay = commands.add_parser(
+        "replay", help="export a cloaked cassette and replay runs against it"
+    )
+    replay_commands = replay.add_subparsers(dest="replay_command", required=True)
+    export = replay_commands.add_parser("export", help="write a cloaked cassette from a ledger")
+    export.add_argument(
+        "--ledger", metavar="PATH", help="ledger.db to read (default: the profile's)"
+    )
+    export.add_argument("--out", required=True, metavar="PATH", help="cassette file to create")
+    export.add_argument("--name", default="cassette")
+    export.add_argument(
+        "--config-dir", metavar="PATH", help="its gazetteer lists values that must never appear"
+    )
+    _add_root(export)
+    for mode, summary in (
+        ("strict", "halt at the first call that differs from the recording"),
+        ("diff", "answer seen calls, flag unseen ones, and report the regression"),
+    ):
+        run = replay_commands.add_parser(mode, help=summary)
+        run.add_argument("cassette", help="the recording")
+        run.add_argument(
+            "--against",
+            required=True,
+            metavar="PATH",
+            help="a second cassette whose calls are replayed",
+        )
+        run.add_argument("--json", action="store_true", help="print the report as JSON")
+        run.add_argument("--config-dir", metavar="PATH", help="values to withhold from the report")
     return parser
 
 
@@ -307,6 +337,49 @@ def _command_verify(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def _command_replay(args: argparse.Namespace) -> int:
+    from cloakroom.pipeline.replay_support import (
+        ReplayCommandError,
+        export_ledger,
+        regressed,
+        replay_against,
+    )
+    from cloakroom.replay import CassetteLeakError, ReplayMode
+
+    config_dir = Path(args.config_dir).absolute() if args.config_dir else None
+    try:
+        if args.replay_command == "export":
+            ledger = Path(args.ledger).absolute() if args.ledger else None
+            written, count = export_ledger(
+                _paths(args),
+                Path(args.out).absolute(),
+                ledger_db=ledger,
+                config_dir=config_dir,
+                name=args.name,
+            )
+            print(f"Wrote {count} cloaked entries to {written}")
+            return 0
+        mode = ReplayMode.STRICT if args.replay_command == "strict" else ReplayMode.DIFF
+        report = replay_against(
+            Path(args.cassette).absolute(),
+            Path(args.against).absolute(),
+            mode,
+            config_dir=config_dir,
+        )
+    except CassetteLeakError as error:
+        print(
+            "replay: the export contained raw private data; nothing was written.", file=sys.stderr
+        )
+        for location, kind in error.findings:
+            print(f"  {location}: {kind}", file=sys.stderr)
+        return 1
+    except (ReplayCommandError, ConfigurationError, CloakroomError) as error:
+        print(f"replay: {getattr(error, 'reason', 'failed')}", file=sys.stderr)
+        return 1
+    print(json.dumps(report.to_dict(), indent=2) if args.json else report.to_markdown(), end="")
+    return 1 if regressed(report) else 0
+
+
 def _maintenance(args: argparse.Namespace) -> int:
     from cloakroom.pipeline.maintenance import (
         MaintenanceError,
@@ -366,6 +439,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _command_undo(args)
         case "verify":
             return _command_verify(args)
+        case "replay":
+            return _command_replay(args)
         case _:
             return _maintenance(args)
 

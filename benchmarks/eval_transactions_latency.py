@@ -42,7 +42,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -450,40 +450,65 @@ async def measure_clobber(work: Path, composed: Any, trials: int) -> dict[str, A
 # -- experiment 5: latency ---------------------------------------------------------------------------------
 
 
-async def timed(composed: Any, name: str, arguments: dict[str, Any]) -> float:
+async def timed(composed: Any, name: str, arguments: dict[str, Any]) -> tuple[float, str | None]:
+    """Elapsed milliseconds and, if the call returned an error, its code (else ``None``)."""
     started = time.perf_counter()
     reply = await call(composed, uuid4().hex, name, arguments)
     elapsed = (time.perf_counter() - started) * 1000
-    if reply.get("isError"):
-        raise RuntimeError(f"{name} failed during measurement")
-    return elapsed
+    if not reply.get("isError"):
+        return elapsed, None
+    return elapsed, str(reply.get("structuredContent", {}).get("code") or "ERROR")
+
+
+async def sample(
+    count: int, factory: Callable[[int], tuple[str, dict[str, Any]]], composed: Any
+) -> dict[str, Any]:
+    """Time ``count`` calls. A failed call is counted by code and left out of the percentiles.
+
+    A transient failure must neither abort a long run nor vanish: it is reported next to the
+    figures it would otherwise have skewed.
+    """
+    good: list[float] = []
+    failed: dict[str, int] = {}
+    for index in range(count):
+        name, arguments = factory(index)
+        milliseconds, code = await timed(composed, name, arguments)
+        if code is None:
+            good.append(milliseconds)
+        else:
+            failed[code] = failed.get(code, 0) + 1
+    if not good:
+        return {
+            "status": "NOT ESTABLISHED",
+            "reason": "every sample failed",
+            "failed_samples": failed,
+        }
+    return {**summarise(good), "attempted": count, "failed_samples": failed}
 
 
 async def measure_latency(work: Path, composed: Any, samples: int) -> dict[str, Any]:
     for index in range(samples):
         (work / "documents" / f"lat-{index}.txt").write_bytes(b"x" * FILE_BYTES)
-    r0 = [
-        await timed(composed, "documents.read_document", {"path": "hospital_bill.txt"})
-        for _ in range(samples)
-    ]
-    r2 = [
-        await timed(
-            composed, "documents.write_note", {"filename": f"lat-{i}.txt", "content": f"v{i}"}
-        )
-        for i in range(samples)
-    ]
-    r4 = [
-        await timed(
-            composed,
+    r0 = await sample(
+        samples, lambda _: ("documents.read_document", {"path": "hospital_bill.txt"}), composed
+    )
+    r2 = await sample(
+        samples,
+        lambda i: ("documents.write_note", {"filename": f"lat-{i}.txt", "content": f"v{i}"}),
+        composed,
+    )
+    r4 = await sample(
+        samples,
+        lambda _: (
             "mail_sender.send_mail",
             {"to": "someone@example.test", "subject": "s", "body": "b"},
-        )
-        for _ in range(samples)
-    ]
+        ),
+        composed,
+    )
     return {
-        "R0": summarise(r0),
-        "R2_encrypted_copy": {**summarise(r2), "existing_file_bytes": FILE_BYTES},
-        "R4": {**summarise(r4), "note": "includes the loopback SMTP send and an instant approval"},
+        "R0": r0,
+        "R2_encrypted_copy": {**r2, "existing_file_bytes": FILE_BYTES},
+        "R4": {**r4, "note": "includes the loopback SMTP send and an instant approval"},
         "R2_reflink": {
             "status": "NOT ESTABLISHED",
             "reason": f"no reflink support on {platform.system()} here; the encrypted copy is used",
