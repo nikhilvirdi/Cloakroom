@@ -35,7 +35,7 @@ from cloakroom.ports.execution import (
     _valid_text,
 )
 from cloakroom.ports.ledger import DispatchOutcome, ReservationResult, ReservationStatus
-from cloakroom.ports.payload import CheckedJson, render_lossless_json
+from cloakroom.ports.payload import CanonicalPayload, CheckedJson, render_lossless_json
 from cloakroom.ports.types import (
     PolicyAction,
     RequestId,
@@ -375,6 +375,43 @@ class LedgerStore:
                 {"execution_json": replace(state, approver=decision.approver).encode()},
             )
 
+    def rebind_prepared(self, old: PreparedCall, new: PreparedCall) -> WalEntry:
+        """Move an approval-bound call to a newer vault revision without changing its meaning.
+
+        The approval covers the hash of the exact hydrated bytes, not the vault revision, so
+        another call advancing the vault must not void it. Rebinding is therefore allowed only
+        while the call is still awaiting or holding an unexpired approval, for the same request,
+        policy, generation and payload hash, and only forward in revision. Anything else fails.
+        """
+        if (
+            type(old) is not PreparedCall
+            or type(new) is not PreparedCall
+            or old.entry_id != new.entry_id
+            or old.request != new.request
+            or old.policy_action is not PolicyAction.REQUIRE_APPROVAL
+            or new.policy_action is not old.policy_action
+            or not compare_digest(old.hydrated_payload_hash, new.hydrated_payload_hash)
+            or old.vault_revision[0] != new.vault_revision[0]
+            or new.vault_revision[1] < old.vault_revision[1]
+        ):
+            raise LedgerError() from None
+        with self._write() as conn:
+            row = self._latest(conn, old.entry_id)
+            state = _Execution.read(row)
+            state.require_call(row, old)  # the ledger still holds exactly what `old` describes
+            if row["status"] not in (
+                WalStatus.AWAITING_APPROVAL,
+                WalStatus.APPROVED,
+            ) or state.expired(self._now()):
+                raise LedgerError() from None
+            return self._transition(
+                conn,
+                row,
+                WalStatus(row["status"]),
+                {"execution_json": replace(state, vault_revision=new.vault_revision[1]).encode()},
+                same_status=True,
+            )
+
     def verify_preview(self, challenge: ApprovalChallenge) -> None:
         if type(challenge) is not ApprovalChallenge:
             raise LedgerError() from None
@@ -533,6 +570,17 @@ class LedgerStore:
                 conn, row, status, {"cloaked_result_json": result.as_json()}, same_status=True
             )
 
+    @staticmethod
+    def _request_id(conn: sqlite3.Connection, entry_id: str) -> str:
+        """Resolve a request id or any of its transition row ids to the request id."""
+        found = conn.execute(
+            "SELECT COALESCE(request_entry_id, entry_id) FROM wal_entries WHERE entry_id = ?",
+            (entry_id,),
+        ).fetchone()
+        if found is None:
+            raise LedgerError() from None
+        return str(found[0])
+
     def record_compensation(
         self,
         entry_id: str,
@@ -541,7 +589,7 @@ class LedgerStore:
         ],
     ) -> WalEntry:
         with self._write() as conn:
-            row = self._latest(conn, entry_id)
+            row = self._latest(conn, self._request_id(conn, entry_id))
             _Execution.read(row)
             if (
                 row["status"] != WalStatus.COMMITTED
@@ -585,6 +633,90 @@ class LedgerStore:
             if row is None:
                 return None
             return self._row_to_entry(row)
+
+    def get_entry(self, entry_id: str) -> WalEntry | None:
+        """Latest row of a request, found by its request id or any of its row ids."""
+        if type(entry_id) is not str or not entry_id:
+            raise LedgerError() from None
+        with self._read() as conn:
+            try:
+                row = self._latest(conn, self._request_id(conn, entry_id))
+            except LedgerError:
+                return None
+            return self._row_to_entry(row)
+
+    def open_approvals(self) -> tuple[ApprovalChallenge, ...]:
+        """Rebuild every unexpired, undispatched approval from the signed ledger.
+
+        Covers calls still awaiting a decision and calls already approved but not yet
+        dispatched, so a restarted daemon (or the Control Room) can pick them up.
+        """
+        with self._read() as conn:
+            rows = conn.execute(
+                f"SELECT e.* FROM wal_entries e WHERE e.status IN ('AWAITING_APPROVAL','APPROVED') "
+                f"AND e.execution_json IS NOT NULL AND {_LATEST} ORDER BY e.seq_no"
+            ).fetchall()
+            now = self._now()
+            challenges: list[ApprovalChallenge] = []
+            for row in rows:
+                state = _Execution.read(row)
+                if (
+                    state.policy != PolicyAction.REQUIRE_APPROVAL.value
+                    or state.expires_at is None
+                    or state.vault_generation is None
+                    or state.vault_revision is None
+                    or row["hydrated_payload_hash"] is None
+                    or state.expired(now)
+                ):
+                    continue
+                request = ToolRequest(
+                    row["session_id"],
+                    _decode_request_id(row["jsonrpc_req_id"]),
+                    row["tx_id"],
+                    state.server_id,
+                    state.tool_name,
+                    row["structural_schema_hash"],
+                    row["binding_hash"],
+                    ReversibilityClass(row["reversibility_class"]),
+                    SinkClass(row["sink_class"]),
+                    CanonicalPayload(row["cloaked_args_json"]),
+                    state.nonce,
+                )
+                call = PreparedCall(
+                    row["request_entry_id"] or row["entry_id"],
+                    request,
+                    (state.vault_generation, state.vault_revision),
+                    row["hydrated_payload_hash"],
+                    PolicyAction.REQUIRE_APPROVAL,
+                )
+                challenges.append(ApprovalChallenge(call, datetime.fromisoformat(state.expires_at)))
+            return tuple(challenges)
+
+    def recent_entries(self, limit: int = 100, before_seq: int | None = None) -> list[WalEntry]:
+        """Latest row of each request, newest first; ``before_seq`` pages backwards."""
+        if type(limit) is not int or (before_seq is not None and type(before_seq) is not int):
+            raise LedgerError() from None
+        bound = 2**62 if before_seq is None else before_seq
+        with self._read() as conn:
+            rows = conn.execute(
+                f"SELECT e.* FROM wal_entries e WHERE e.seq_no < ? AND {_LATEST} "
+                f"ORDER BY e.seq_no DESC LIMIT ?",
+                (bound, max(1, min(limit, 500))),
+            ).fetchall()
+            return [self._row_to_entry(row) for row in rows]
+
+    def committed_r2_entries(self, tx_id: str) -> list[WalEntry]:
+        """Latest committed, snapshot-backed R2 row of every request in a transaction."""
+        if type(tx_id) is not str or not tx_id:
+            raise LedgerError() from None
+        with self._read() as conn:
+            rows = conn.execute(
+                f"SELECT e.* FROM wal_entries e WHERE e.tx_id = ? AND e.status = 'COMMITTED' "
+                f"AND e.reversibility_class = 'R2' AND e.pre_snapshot_ref IS NOT NULL "
+                f"AND {_LATEST} ORDER BY e.seq_no",
+                (tx_id,),
+            ).fetchall()
+            return [self._row_to_entry(row) for row in rows]
 
     def check_post_commit_duplicate(self, semantic_dedup_key: str) -> WalEntry | None:
         """Check for post-commit duplicate by semantic dedup key.

@@ -1,0 +1,13 @@
+From: Lakeview Billing <billing@lakeview-hospital.example>
+To: Ananya Sharma <ananya.sharma@example.test>
+Subject: Receipt for payments received
+Date: Tue, 10 Mar 2026 09:00:00 +0530
+Message-ID: <m002@lakeview-hospital.example>
+Content-Type: text/plain; charset=utf-8
+
+Dear Ms Sharma,
+
+We have received Rs 3,500 on 2026-03-02 and Rs 48,500 on 2026-03-06 against bill
+MRN-204518. Please contact billing if anything looks wrong.
+
+Lakeview Billing

@@ -1,0 +1,22 @@
+# Benchmark results (C-04, Windows)
+
+Raw outputs of the two benchmark scripts, committed as emitted. Nothing here was edited by hand.
+
+| File | Produced by |
+| --- | --- |
+| `security_privacy.json`, `security_privacy.md` | `uv run python benchmarks/eval_security_privacy.py --format json` and `--format markdown` (two runs; the script is deterministic and the two agree) |
+| `transactions_latency.json` | `uv run python benchmarks/eval_transactions_latency.py --format json --sync-contrast` (one run, default sizes: 100 samples per class, 5 crash trials, 20 clobber trials) |
+| `transactions_latency.csv` | Rendered from `transactions_latency.json` by the script's own `render_csv`, so the two files describe the same run |
+
+The scripts refuse to write under `benchmarks/results/`, so they were run to a scratch path and the outputs copied here.
+
+## How to read them
+
+- One Windows 10 machine, one run, a very small synthetic corpus. The Wilson intervals are wide for that reason and describe this corpus only.
+- `synchronous=FULL` is the ledger's real setting. The `synchronous=OFF` block is a labelled non-production contrast; the two blocks are not clearly different and should not be read as a finding.
+- Latencies are nearest-rank percentiles over 100 samples, so p99 is effectively the slowest sample. Each call includes the whole pipeline and a fresh session. R4 includes a loopback SMTP send and an instant approval.
+- A 20-sample smoke run on the same machine, not committed, gave lower medians than this run (for example R0 p50 of roughly 200 ms against about 685 ms here). The cause was not investigated and is `NOT ESTABLISHED`.
+
+## Not established
+
+R2 reflink latency (no reflink on Windows), `fullfsync` on and off (a macOS-only setting), any POSIX or macOS figure, crash recovery on non-Windows, discovery accuracy, and behaviour in a real host.

@@ -1,7 +1,7 @@
 # Cloakroom Project Progress
 
 **Current Branch:** `integration`  
-**Last Snapshot:** Gate 1 remediation and verification on `integration`
+**Last Snapshot:** Stage 4 merged and the Core MVP release gate (C-04) passed on `integration` (Windows). The release stays on `integration`; nothing is on `main`.
 **Baseline Commit:** `415e167` on `main`
 
 ---
@@ -12,11 +12,11 @@
 
 The hexagonal port interfaces, v2.1 DTOs, zero-torch dependency lock, import-linter boundaries, and developer status files have been established on the `integration` branch.
 
-**Remaining Work:** Complete a post-remediation full suite run on an environment that can launch the documents test server. Keep Stage 2 blocked until that run finishes.
+**Remaining Work:** Stage 5 (`A-07`, `B-08`, `B-09`, `B-10`) is open. Linux/macOS-only checks (POSIX symlinks, `FICLONE` reflink, `getpeereid`/`SO_PEERCRED`, Unix-socket IPC) have not run and are skipped on Windows.
 
 ## Gate 1 Integration Status
 
-**Status:** NOT VERIFIED
+**Status:** VERIFIED (Windows)
 
 The integrated vault, privacy pipeline, documents server, and signed ledger have concrete cross-port coverage. The Windows integration fixture uses uniquely named native Credential Manager entries and removes them after each test. The three Gate 1 scenarios pass, including approval-bound dispatch, rejection of tampering and unissued handles, and recovery after a dispatch crash. The ledger now retires dispatch authority when the one-time payload handoff is consumed.
 
@@ -27,6 +27,114 @@ The most recent complete suite run, before updating a text-generation property, 
 Two post-correction full-suite attempts in the sandbox stalled while starting the documents server subprocess. The earlier complete Windows run used elevation, and native hard-link and DACL checks passed. The automatic approval reviewer rejected the WSL symbolic-link check because its usage limit was reached. No Linux run occurred. Four symbolic-link checks were skipped on Windows.
 
 Ruff lint, formatting, strict mypy across source and tests, all three import-linter contracts, dependency-lock validation, wheel and source distribution builds, hash-locked runtime installation, package checks, and CLI smoke checks pass. No shared port contracts changed.
+
+---
+
+## Stage 2 Task Status
+
+| Task | Owner | Implementation | Integration |
+| --- | --- | --- | --- |
+| A-03 Registry + DriftWatch pinning | Dev A | PR READY | VERIFIED |
+| A-04 Pure policy engine, taint, egress | Dev A | PR READY | VERIFIED |
+| B-03 Snapshots, LIFO undo, 3-way conflict diff | Dev B | PR READY | VERIFIED |
+| B-04 `cloakd`, stdio shim, client pool, protocol | Dev B | PR READY | VERIFIED |
+
+Merged into `integration` with `--no-ff`, in order A-03, A-04, B-03, B-04; `lint-imports` and the suite ran after each merge.
+
+## Gate 2 Integration Status (C-02)
+
+**Status:** VERIFIED (Windows) — Gate 2 open; Stage 3 (`A-05`, `B-05`, `B-06`) may start.
+
+`src/cloakroom/pipeline/` is the composition root. `Pipeline` executes the nine v2.1 stages (Pin, Dedup, Handles, Policy, Approval, Snapshot, Dispatch, Outcome, Cloak/Escape/Taint) in Native Passthrough mode, with the `tx_begin`, `tx_undo`, and `inspect_status` meta-tools, cloaked and tainted `resources/read`, and `cloak://tx/{id}/diff`. `compose_pipeline` wires the concrete registry, policy, snapshot, vault, ledger, cloak, and gateway client pool.
+
+`tests/integration/test_gate2_pipeline_e2e.py` drives a real `CloakDaemon` through the `cloak serve` shim with the scripted host and the `documents` server. It covers: Tier-1 quarantine, forged-handle rejection (0 downstream calls), untrusted R2 approval (approve and deny), confidential R0 to OPEN_WORLD deny, verified LIFO undo, external-edit `CONFLICT_STALE_STATE` with 0% clobbering and a retry after the user reverts, the rollback notice on the next response, and crash recovery (`DISPATCHED` to `UNCERTAIN`, no resend).
+
+**Verification scope (Windows only).** Posix-only behavior is not exercised: symlink refusal, `FICLONE`/`clonefile` reflink, `SO_PEERCRED`/`LOCAL_PEERCRED` peer checks, and the Unix-socket path of `uds_ipc`. Crash recovery simulates `kill -9` with a `BaseException` raised after the durable `DISPATCHED` flush (no handler can run); it is not a literal process kill.
+
+**Findings fixed during integration**
+- A-03/A-04 merged unformatted and with one nested `if`; fixed mechanically in a style-only commit.
+- B-03: the ledger gives each transition its own `entry_id`, so snapshot manifests are now bound to the recorded payload hash and pre-checksum instead of `entry_id`.
+
+**Follow-up fixes after Gate 2** (each its own commit on `integration`)
+- `LedgerPort` gained `check_inflight_retry`, `get_entry`, `open_approvals`, `committed_r2_entries`, and `rebind_prepared` (ADR in `docs/DECISIONS.md`); the pipeline is typed against the port again.
+- Undo history now comes from the signed ledger, so `tx_undo` works after a daemon restart. A host can only undo its own session's actions; an empty history reports `NOTHING_TO_UNDO`.
+- `.importlinter` covers `registry` and `snapshots` and adds a composition-root contract (features may not import `cloakroom.pipeline`); four contracts kept, and a deliberate violation breaks them.
+- Fixed a real bug: any other call advancing the vault while an approval waited voided it (surfacing as `UNKNOWN_HANDLE` and a `FAILED` entry). `rebind_prepared` moves the approval to the new revision only for the same request, policy, generation and byte-identical payload hash.
+- Deferred approvals follow the documented design: the gateway runs the approved call itself, the host polls `inspect_status(approval_id)` and receives the retained cloaked result, and `Pipeline.resume()` re-attaches open approvals after a restart. Resuming never executes by itself and skips anything whose pin or binding no longer verifies.
+
+**Open items**
+- The daemon must call `Pipeline.start()` then `await Pipeline.resume()` at startup (C-03 wiring); `Pipeline.close()` at shutdown.
+- The Control Room (B-05) needs an operator undo path that is not limited to one session, and a real `ApprovalResolver` (the in-memory one is for tests).
+- Taint is per session and is not persisted: an approval resumed after a restart runs in a fresh session state, and its retained result carries handles that belong to the original session.
+- `inspect_status` accepts any ledger id; the id is an unguessable capability issued with `approval_id`.
+- Policy observation for Dev A: once a session is tainted, even a local R0 read falls through to `REQUIRE_APPROVAL`, so a second read after the first needs approval. Confirm that is intended.
+
+---
+
+## Stage 3 Task Status
+
+| Task | Owner | Implementation | Integration |
+| --- | --- | --- | --- |
+| A-05 Zero-torch BM25 meta-tool facade, schema rewriter | Dev A | PR READY | VERIFIED |
+| B-05 4-view Control Room (FastAPI + SSE) | Dev B | PR READY | VERIFIED |
+| B-06 Paperwork pack servers, medical bill corpus, `cloak init` wizard | Dev B | PR READY | VERIFIED |
+
+Merged into `integration` with `--no-ff`, in order A-05, B-05, B-06.
+
+## Gate 3 Integration Status (C-03)
+
+**Status:** VERIFIED (Windows only). Gate 3 is open; Stage 4 has not been started.
+
+**Wiring.** `cloakd` (`pipeline/runtime.py`) runs `Pipeline.start()`, `await Pipeline.resume()`, takes the daemon lock, serves hosts, and serves the Control Room on loopback; shutdown closes in reverse. The Control Room is wired to the pipeline through adapters in `pipeline/hooks.py` (taint control, pin drift, rollback notifier, card context). Native Passthrough is the default mode; `--mode facade|auto` switches to A-05's facade, and in facade mode the host schema accepts placeholders while the original schema validates restored values. `cloak` / `cloakroom` now have `init`, `serve --stdio` (auto-starts the real daemon), `daemon`, `undo`, `verify`, `key rotate`, `key export`, `vault purge` and `check-config`. Vault maintenance takes the daemon's exclusive lock and refuses while `cloakd` runs. `gazetteer.yaml` is now built into the cloak engine (it was previously ignored by the composition root).
+
+**Gate 3 test.** `tests/integration/test_gate3_medical_bill_e2e.py` runs five stages on the real `CloakdRuntime`, the real Control Room over HTTP (bootstrap login, cookie, CSRF), the real shim, the four pack servers and a loopback SMTP sink: setup, taint containment (the injected mail leaves 0 emails delivered), batched untrusted R2 approval bound to hashes, rejection plus verified undo of a SQLite write, and external-edit conflict with 0% clobbering, operator undo, rollback notice and ledger verification. Three consecutive runs passed.
+
+**Gates.** `ruff check`, `ruff format --check`, `mypy src`, `mypy tests` and the four import-linter contracts pass. The full suite (`--cov=cloakroom --cov-branch`) reported 949 passed, 7 skipped, 1 failed, 89% coverage. The failure was a 5 s scripted-host timeout in `tests/unit/test_paperwork_servers.py::test_inbox_serves_legitimate_mail_and_returns_injections_only_as_data` under full-suite load; it passed in two isolated reruns (26 passed each). Treat it as flaky, not fixed.
+
+**Section 11.3 verification.** Recorded in `docs/verification_log.md`. Tasks 1–4 and 6 are NOT ESTABLISHED (they need live hosts, models or macOS). Task 5 was measured on Windows.
+
+**Open items**
+- `.importlinter` now sets `allow_indirect_imports = True` on the sole-decrypt contract (user-approved; ADR in `docs/DECISIONS.md`).
+- Policy (Dev A): once a session is tainted, even a local R0 read needs approval. The Gate 3 test uses the user's taint reset to get clean reads. Still unconfirmed as intended.
+- Policy (Dev A): an R4 send of confidential handles to an unknown recipient is approval-gated (Rule 1 precedes the hard-deny rules), not `POLICY_BLOCKED`. The corpus expectation (never delivered without a local card naming the recipient) holds.
+- Snapshot quiescence (Dev B, `packs/paperwork/bindings.yaml`): finance should be `coordinated`, not `between_calls`. `documents` writes are not atomic, so an external edit during capture can tear a snapshot.
+- Decloaker is not wired into the Control Room's de-cloaked view; Gazetteer `contacts` ingestion is still not loaded.
+- A-03 `accept_pin` does not persist, so accepted pins do not survive a restart.
+- `jsonschema` (used by the A-05 schema rewriter) is not declared in `pyproject.toml`, and the Control Room's `static/` assets are not confirmed to be packaged; both need Dev C and user approval.
+- INTERFACE.md calls the approval field `id`; the pipeline and Control Room use `approval_id`.
+- Windows only. POSIX-only checks are skipped by platform markers and were not run.
+
+---
+
+## Stage 4 Task Status
+
+| Task | Owner | Implementation | Integration |
+| --- | --- | --- | --- |
+| A-06 Adaptive red-team suite, privacy/mode benchmark | Dev A | PR READY | VERIFIED |
+| B-07 Cassette replay, durability benchmark | Dev B | PR READY | VERIFIED |
+
+Merged into `integration` with `--no-ff`, in order A-06 (`3b283c4`) then B-07 (`2676c26`). Both were based on `75f573a` with disjoint files, so there were no conflicts. The suite ran after each merge: 956 passed after A-06, 985 after B-07, no new failures.
+
+## MVP Release Gate (C-04)
+
+**Status:** PASSED (Windows only). The Core MVP is complete on `integration`.
+
+**Release decision.** By the user's decision, plan section 6.8 (merge to `main` and tag `v0.2.0-mvp`) is cancelled. The release stays on `integration`, nothing was merged or tagged on `main`, and no tag was created (see the ADR in `docs/DECISIONS.md`). A later release to `main` needs a new decision.
+
+**What C-04 added**
+- `cloak replay export|strict|diff` in `src/cloakroom/cli.py`, with glue in `src/cloakroom/pipeline/replay_support.py`. Export refuses the whole cassette if any scanner flags raw private data; `strict` and `diff` exit non-zero on a regression. Covered by `tests/integration/test_cli_replay.py` (9 tests).
+- Raw benchmark outputs committed under `benchmarks/results/` with provenance in its README. Verification Task 6 re-recorded in `docs/verification_log.md`: Windows latencies measured, macOS `fullfsync` and reflink `NOT ESTABLISHED`.
+- README audit: added a status and verified-scope section (Windows only, host compatibility not established, OS confinement deferred to the Production Baseline); corrected the retrieval claim (BM25 only, no embeddings), the Paperwork Pack table, the command list, and the evaluation section.
+- The latency script now counts failed samples by code and leaves them out of the percentiles instead of aborting a long run.
+
+**Gates (Windows).** `ruff check`, `ruff format --check`, `mypy src`, `mypy tests` and the four import-linter contracts pass. `pytest tests/unit tests/security tests/integration -W error`: 994 passed, 7 skipped (baseline 950 passed, 7 skipped), 0 new failures. `uv build` succeeds with `uv_build` installed in the venv and `--no-build-isolation`; the isolated build fails on this machine with a Windows file-lock error in uv's cache (environment, not code). A fresh venv built from hash-locked runtime and dev requirements plus the built wheel ran the Medical Bill end-to-end test three times, 5 of 5 stages passing each time.
+
+**Known flaky test.** `tests/unit/test_paperwork_servers.py` has intermittently timed out on the scripted host's fixed 5 s read while a server cold-starts, twice under full-suite load (once in `test_inbox_...`, once in `test_documents_server_happy_path`). It passes alone and in the exact baseline command. It is Dev B's, and it is not fixed.
+
+**Open items carried forward**
+- Everything listed under Gate 3, plus: the replay virtual server compares cloaked arguments, so replaying a live agent through `compose_pipeline` is not wired; the export has no scanner built on the cloak engine's tripwire.
+- The latency figures are one Windows run; a smoke run on the same machine gave much lower medians and the cause is not established.
+- Windows only. POSIX and macOS checks are skipped and unrun.
 
 ---
 
@@ -197,11 +305,11 @@ All four Stage 0 Pre-Flight alignment decisions have been documented in `docs/ve
 | Component / Area | Current State on `integration` | Remaining Work |
 | --- | --- | --- |
 | **Hexagonal Ports** | **COMPLETE (C-00)** | None — ports frozen until feature refactors |
-| **MCP Gateway & Client Pool** ([src/cloakroom/gateway/__init__.py](src/cloakroom/gateway/__init__.py)) | 1-line stub docstring | B-04: Host-facing stdio MCP server, downstream client pool |
+| **MCP Gateway & Client Pool** ([src/cloakroom/gateway/](src/cloakroom/gateway/)) | **COMPLETE (B-04, integrated)** | C-03: wire `cloak serve --stdio` and `cloakd` entry points in the CLI |
 | **Tool Discovery & Tool Cards** ([src/cloakroom/discovery/__init__.py](src/cloakroom/discovery/__init__.py)) | 1-line stub docstring | A-05: BM25 hybrid retrieval, schema rewriting |
-| **Tool Effect Policy & Approval Engine** ([src/cloakroom/policy/__init__.py](src/cloakroom/policy/__init__.py)) | 1-line stub docstring | A-04: Pure PolicyPort, taint tracking, egress extraction |
+| **Tool Effect Policy & Approval Engine** ([src/cloakroom/policy/](src/cloakroom/policy/)) | **COMPLETE (A-04, integrated)** | B-05: Control Room approval channel |
 | **Control Room & Event Bus** ([src/cloakroom/controlroom/__init__.py](src/cloakroom/controlroom/__init__.py)) | 1-line stub docstring | B-05: FastAPI/SSE control room, audit log store |
-| **CLI Runtime & Vault Commands** ([src/cloakroom/cli.py](src/cloakroom/cli.py)) | Only `check-config` implemented | `cloak init`, `cloak serve`, vault management commands |
+| **CLI Runtime & Vault Commands** ([src/cloakroom/cli.py](src/cloakroom/cli.py)) | **COMPLETE (C-04)**: `init`, `serve --stdio`, `daemon`, `undo`, `verify`, `key`, `vault`, `replay`, `check-config` | POSIX verification |
 | **Gazetteer Contacts File Ingestion** ([src/cloakroom/cloak/gazetteer.py](src/cloakroom/cloak/gazetteer.py)) | `contacts.source` validated in config schema; not loaded | Parse external contacts files (e.g., `.vcf`) |
 | **Paperwork Pack Servers** ([packs/paperwork/](packs/paperwork/)) | Empty `.gitkeep` directories | B-02, B-06: Implement 5 local MCP servers |
 | **Evaluation & Synthetic Corpus** ([benchmarks/](benchmarks/), [data/synthetic/](data/synthetic/), [tests/fixtures/](tests/fixtures/)) | Empty `.gitkeep` directories | A-06, B-07: Synthetic corpus and benchmarks |
@@ -211,10 +319,10 @@ All four Stage 0 Pre-Flight alignment decisions have been documented in `docs/ve
 
 ## Next Steps
 
-Keep later-stage work blocked until the post-remediation full suite completes. Then run the symbolic-link checks on Linux and record the results here.
+Stage 5 is open: `A-07` (full AgentDojo and pinning evaluation) and `B-08`, then `B-09` and `B-10`. None has been started. Before any release to `main`, run the Linux/macOS-only checks (symlinks, reflink, peer credentials, Unix-socket IPC) on a POSIX host and record the results here before the MVP gate.
 
 ---
 
-**Current Integration Branch Head:** `2266923` (local changes uncommitted)
+**Current Integration Branch Head:** see `git log -1 integration`
 
 **Last Updated:** 2026-12-01

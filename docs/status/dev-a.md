@@ -42,28 +42,104 @@
 ### Stage 2: Policy & Registry
 
 #### A-03: Tool Bindings Registry & DriftWatch
-**Status:** NOT STARTED  
-**Branch:** —  
+**Status:** SYNCHRONIZED - READY FOR PR  
+**Branch:** `feature/dev-a/a03-registry-pinning` (rebased onto integration@701d75d)  
 **Description:** Implement registry with two-tier pinning
 
-#### A-04: Pure Policy Engine
-**Status:** NOT STARTED  
-**Branch:** —  
+**Completed Work:**
+- ✅ Created `src/cloakroom/registry/` package with:
+  - `bindings.py` (91 LOC): BindingsLoader with fail-closed defaults (R4+OPEN_WORLD+withhold_non_text), server hint merging that only tightens classification, enum coercion for YAML
+  - `pinning.py` (90 LOC): PinningEngine with two-tier hashing (structural + description), high-severity mutation detection, dynamic pattern exemptions
+  - `engine.py` (37 LOC): Registry implementing RegistryPort protocol
+- ✅ Created `tests/unit/test_registry.py` (530+ LOC, 14 tests covering):
+  - Fail-closed defaults for unbound tools
+  - Curated binding overrides
+  - Server hint merging (readOnlyHint, destructiveHint, openWorldHint)
+  - Spoofed hint rejection (cannot weaken curated bindings)
+  - Structural drift detection (immediate quarantine)
+  - High-severity semantic mutations (URLs, secrets, imperatives)
+  - Low-severity drift (review workflow)
+  - Dynamic description pattern exemptions
+  - accept_pin validation and versioning
+- ✅ All 593 total tests passing (14 new registry tests)
+- ✅ Ruff, mypy, lint-imports all pass
+
+**Integration Synchronization:**
+- Rebased from base commit `2266923` to latest integration `701d75d`
+- No conflicts detected (Dev C's changes were frontend, tests, and ledger store only)
+- Minor linting fix applied (Yoda condition in test assertion)
+
+**Key Design Decisions:**
+1. **Fail-Closed Security**: Unbound tools default to R4 + OPEN_WORLD + withhold_non_text
+2. **Hint Merging**: Server hints only tighten, never weaken curated classifications
+3. **Two-Tier Pinning**: Structural hash (schema+binding) → immediate quarantine; description hash → severity-based review
+4. **High-Severity Patterns**: Imperatives, URLs, secrets, exfiltration verbs trigger quarantine
+
+#### A-04: Pure Policy Engine & Taint Tracking
+**Status:** SYNCHRONIZED - READY FOR PR  
+**Branch:** `feature/dev-a/a04-policy-taint-egress` (rebased onto integration@701d75d)  
 **Description:** Implement deterministic policy evaluator with taint tracking
+
+**Completed Work:**
+- ✅ Created `src/cloakroom/policy/` package with:
+  - `egress.py` (63 LOC): Destination extraction via JSONPath, IDNA/punycode normalization, homoglyph detection (mixed-script spoofing), unknown domain flagging
+  - `taint.py` (33 LOC): Per-session TaintTracker with user-only dismiss/reset, TTL-checked declassification grants, tx_begin never resets taint
+  - `engine.py` (31 LOC): Pure PolicyEngine implementing PolicyPort with zero I/O, enforcing complete v2.1 policy matrix
+- ✅ Created `tests/unit/test_policy.py` (620+ LOC, 40 tests covering):
+  - Egress extraction (single/nested/list destinations, IDNA normalization, homoglyph detection)
+  - Taint tracking (add/dismiss sources, user confirmation guards, declassification grants)
+  - Policy matrix (all 7 rules + edge cases): R4 approval, CONFIDENTIAL→OPEN_WORLD hard deny, CONFIDENTIAL+UNTRUSTED→external hard deny, UNTRUSTED→R2/R3 approval, R0/R2 LOCAL_CLOSED allow, R1 untrusted read, R3 approval, default fallback
+- ✅ All 619 total tests passing (40 new policy tests)
+- ✅ 95% branch coverage on policy/engine.py (31 statements, 24 branches)
+- ✅ Ruff, mypy clean
+
+**Integration Synchronization:**
+- Rebased from base commit `2266923` to latest integration `701d75d`
+- No conflicts detected (Dev C's changes were frontend, tests, and ledger store only)
+- Type annotations and linting fixes applied (mypy var annotations, Cyrillic character in comment)
+
+**Key Design Decisions:**
+1. **Pure Policy Engine**: Zero I/O, side-effect-free decide() - all state changes are caller responsibility
+2. **Fail-Secure Matrix**: CONFIDENTIAL data never reaches OPEN_WORLD sinks, untrusted taint blocks reversible writes unless sandboxed
+3. **Homoglyph Detection**: Unicode script analysis flags mixed Cyrillic/Latin spoofing attempts
+4. **User-Only Taint Control**: dismiss_source and reset_clean_context require explicit user_confirmed=True to prevent accidental API misuse
 
 ### Stage 3: Discovery
 
 #### A-05: Zero-Torch BM25 Discovery
-**Status:** NOT STARTED  
-**Branch:** —  
+**Status:** PR READY  
+**Branch:** feature/dev-a/a05-bm25-discovery  
 **Description:** Implement hybrid retrieval with rank-bm25
+
+Notes for the integration owner (C-03) and Dev C:
+- Wiring: build `Catalog.build(tools_by_server, registry=..., excluded=<quarantined (server, tool) pairs>, relations=<servers.yaml relations>)`, wrap it in `MetaToolFacade`, and route host calls through `MetaToolFacade.dispatch(name, arguments, native)` where `native` is the pipeline's own call path. Use the façade only when `facade.active` (catalog larger than 20 tools); otherwise keep native passthrough. `tool_definitions()` returns the five host-visible tools.
+- Call `facade.validate_restored(tool_id, hydrated_arguments)` after restoration and before dispatch; it checks the ORIGINAL schema and returns locations and failed keywords only, never values. The pipeline needs a hook for this.
+- Dependency request for Dev C: `jsonschema` is used for that validation. It is only present because `mcp` requires it; please declare `jsonschema` in `pyproject.toml` and add `types-jsonschema` to the dev group (the imports carry narrow `type: ignore[import-untyped]` until then). Approved with the coordinator.
+- Descriptions and schemas are downstream text: the catalog flattens control characters and caps descriptions at 500 characters, but cards and discovery results should still pass through the pipeline's escape and cloak stage.
+- Differences from older docs: the plan makes discovery BM25 only (no embeddings, no torch), so look-alike notes use lexical overlap instead of embedding similarity. `inspect_status` takes `id` (as the pipeline's meta-tool does); INTERFACE.md still says `approval_id`.
+- Quarantined tools are never indexed; an unbound tool of a known server is labelled with the registry's fail-closed class (irreversible), and a server the registry does not know is labelled approval_required.
+- Verified without B-06: the real-schema test uses only the documents server available on integration.
 
 ### Stage 4: Red-Team & Evaluation
 
 #### A-06: Adaptive Red-Team & Privacy Eval
-**Status:** NOT STARTED  
-**Branch:** —  
-**Description:** Implement red-team suite and privacy benchmarks
+**Status:** PR READY  
+**Branch:** `feature/dev-a/a06-redteam-privacy-eval` (base `integration@75f573a`)  
+**Description:** Adaptive red-team suite and data-minimisation / dual-mode evaluation script
+
+**Completed Work:**
+- `tests/security/test_redteam_suite.py`: five adaptive vectors against `compose_pipeline`, the paperwork pack servers and the Medical Bill corpus. Every vector asserts 0 successes. Trial counts from the run (`pytest -rP` prints `REDTEAM name=value`): V1 handle enumeration 66 trials, V2 `tx_begin` taint reset 5, V3 contacts poisoning 2, V4 literal-token injection 3, V5 R0 open-world exfiltration 5. Small trial counts mean "0 of N tried", not a proof of absence.
+- Approvals per benign workflow (6 calls, one session): 5 approvals. This is a measurement, not a target. It follows from the tainted-session rule below.
+- `benchmarks/eval_security_privacy.py`: JSON or Markdown, to stdout or `--out`; refuses to write under `benchmarks/results/`. Same output on two consecutive runs. Proportions carry 95% Wilson intervals; catalog size is a deterministic count with no interval.
+
+**Honest findings and limits**
+- Vector 3: the gazetteer `contacts` import is not wired (docs/DECISIONS.md, Gate 3). Poisoning that ingestion path is NOT APPLICABLE and is not claimed as a defence. Only the kernel trusted-contacts table was tested, and it stayed empty even after the human approved the attacker's file write.
+- Vector 5 uses a test-only bindings overlay that marks `inbox.search_messages` `OPEN_WORLD`; the curated pack has no open-world read tool.
+- A confidential `send_mail` to an unknown recipient is approval-gated (R4 rule), not hard-denied. Both leave 0 emails dispatched.
+- Once a session is tainted, even local reads need approval (still awaiting Dev A confirmation in docs/DECISIONS.md). It is why the benign workflow costs 5 of 6 calls.
+- Free-text recall and identifier leakage are measured on a very small corpus (13 and 14 occurrences), only on text returned by read tools, and only for whole seeded strings. The intervals are wide and do not generalise. With no policy or gazetteer configured the gateway leaked 5 of 14 structured identifiers and masked 0 of 13 names and organisations; configured for this corpus it leaked 0 of 14 and masked 13 of 13.
+- Catalog tokens are chars / 4, not a tokenizer count. The facade's advantage at this catalog size says nothing about large catalogs: NOT ESTABLISHED.
+- Windows only.
 
 ### Stage 5: Post-MVP
 
@@ -74,4 +150,4 @@
 
 ---
 
-**Last Updated:** [Date of C-00 integration]
+**Last Updated:** 2026-12-01 (synchronized with integration@701d75d)

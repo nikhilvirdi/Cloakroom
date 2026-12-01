@@ -18,7 +18,7 @@ from cloakroom.ports.execution import (
     _valid_text,
 )
 from cloakroom.ports.payload import CheckedJson, is_sha256
-from cloakroom.ports.types import WalEntry, WalStatus
+from cloakroom.ports.types import RequestId, WalEntry, WalStatus
 
 
 class ReservationStatus(StrEnum):
@@ -143,7 +143,50 @@ class LedgerPort(Protocol):
             WalStatus.COMPENSATED, WalStatus.COMPENSATION_CONFLICT, WalStatus.COMPENSATION_FAILED
         ],
     ) -> WalEntry:
-        """Append the verified result of a compensation attempt on a committed entry."""
+        """Append the verified result of a compensation attempt on a committed entry.
+
+        ``entry_id`` may be the request id or the id of any of its ledger rows.
+        """
+        ...
+
+    def rebind_prepared(self, old: PreparedCall, new: PreparedCall) -> WalEntry:
+        """Advance an approval-bound call to a newer vault revision with an identical payload.
+
+        Allowed only for the same request, policy, vault generation and hydrated payload hash,
+        while the approval is unexpired and the call has not dispatched. Appends a signed
+        same-status row; any mismatch raises and leaves the approval untouched.
+        """
+        ...
+
+    def get_entry(self, entry_id: str) -> WalEntry | None:
+        """Return the latest row of a request, or None if the ledger has never seen the id.
+
+        Carries the status and, once recorded, the cloaked result for ``inspect_status``.
+        """
+        ...
+
+    def open_approvals(self) -> tuple[ApprovalChallenge, ...]:
+        """Rebuild the unexpired, undispatched approvals (awaiting or approved) from the ledger."""
+        ...
+
+    def recent_entries(self, limit: int = 100, before_seq: int | None = None) -> list[WalEntry]:
+        """Return the latest row of each request, newest first, for read-only timelines.
+
+        ``limit`` is clamped to 1..500. ``before_seq`` pages backwards: only rows with a
+        smaller sequence number are returned. Nothing here changes authorization state.
+        """
+        ...
+
+    def committed_r2_entries(self, tx_id: str) -> list[WalEntry]:
+        """Return the latest committed, snapshot-backed R2 row per request in a transaction.
+
+        Rows are ordered by sequence number and carry the session that issued them, so a
+        caller decides whose transactions it may undo. Compensated rows are excluded.
+        """
+        ...
+
+    def check_inflight_retry(self, session_id: str, jsonrpc_req_id: RequestId) -> WalEntry | None:
+        """Return the latest unresolved R2-R4 entry for this transport request, if any."""
         ...
 
     def recover_on_startup(self) -> list[WalEntry]:
