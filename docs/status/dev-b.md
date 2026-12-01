@@ -8,8 +8,8 @@
 ### Stage 1: Core Foundations
 
 #### B-01: Append-Only WAL Ledger
-**Status:** NOT STARTED  
-**Branch:** —  
+**Status:** UNIT TESTED  
+**Branch:** feature/dev-b/b01-wal-ledger  
 **Description:** Implement signed ledger with crash recovery
 
 #### B-02: Documents Server & Scripted Host
