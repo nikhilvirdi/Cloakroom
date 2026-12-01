@@ -42,9 +42,33 @@
 ### Stage 2: Policy & Registry
 
 #### A-03: Tool Bindings Registry & DriftWatch
-**Status:** NOT STARTED  
-**Branch:** —  
+**Status:** COMPLETE - READY FOR PR  
+**Branch:** `feature/dev-a/a03-registry-pinning`  
 **Description:** Implement registry with two-tier pinning
+
+**Completed Work:**
+- ✅ Created `src/cloakroom/registry/` package with:
+  - `bindings.py` (91 LOC): BindingsLoader with fail-closed defaults (R4+OPEN_WORLD+withhold_non_text), server hint merging that only tightens classification, enum coercion for YAML
+  - `pinning.py` (90 LOC): PinningEngine with two-tier hashing (structural + description), high-severity mutation detection, dynamic pattern exemptions
+  - `engine.py` (37 LOC): Registry implementing RegistryPort protocol
+- ✅ Created `tests/unit/test_registry.py` (530+ LOC, 14 tests covering):
+  - Fail-closed defaults for unbound tools
+  - Curated binding overrides
+  - Server hint merging (readOnlyHint, destructiveHint, openWorldHint)
+  - Spoofed hint rejection (cannot weaken curated bindings)
+  - Structural drift detection (immediate quarantine)
+  - High-severity semantic mutations (URLs, secrets, imperatives)
+  - Low-severity drift (review workflow)
+  - Dynamic description pattern exemptions
+  - accept_pin validation and versioning
+- ✅ All 14 registry tests passing + 586 total tests passing
+- ✅ Ruff, mypy, lint-imports all pass
+
+**Key Design Decisions:**
+1. **Fail-Closed Security**: Unbound tools default to R4 + OPEN_WORLD + withhold_non_text
+2. **Hint Merging**: Server hints only tighten, never weaken curated classifications
+3. **Two-Tier Pinning**: Structural hash (schema+binding) → immediate quarantine; description hash → severity-based review
+4. **High-Severity Patterns**: Imperatives, URLs, secrets, exfiltration verbs trigger quarantine
 
 #### A-04: Pure Policy Engine
 **Status:** NOT STARTED  
