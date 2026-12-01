@@ -155,6 +155,36 @@ The nine-stage pipeline needs to read the signed ledger in ways the frozen `Ledg
 
 `rebind_prepared` is the only method that changes authorization state. It is allowed only for an approval-bound entry that is unexpired and not dispatched, and only when the re-hydrated payload hash is identical and the vault generation is unchanged. The approval binds the hash of the exact bytes, not the vault revision, so this cannot widen what was approved. Each method lands with its own tests in a separate commit.
 
+## Execution pipeline (Gate 2) decisions
+
+**Status:** accepted (C-02 and follow-ups). **Owner:** Dev C (`pipeline/`). Dev A and Dev B implement against these rules; a change needs a Dev C ADR commit first.
+
+### Composition and layering
+- `cloakroom.pipeline` is the only place that imports concrete features together (with `cloakroom.cli`). `.importlinter` enforces it: features may not import sibling features or `cloakroom.pipeline`, and `registry` and `snapshots` are covered by the independence and sole-decrypt contracts.
+- The pipeline depends on `LedgerPort`, `PolicyPort`, `RegistryPort`, `SnapshotPort`, `DispatcherPort`, `VaultPort`, `RestrictedHydrationPort`, `HydratorPort`. `compose_pipeline` builds the concrete adapters. **Dev A and Dev B must keep their adapters satisfying these ports; a conformance test covers the ledger.**
+
+### Host-facing surface (Native Passthrough)
+- Downstream tools are listed as `server_id.tool_name`; server ids use letters, digits, `_` and `-` only. `tx_begin`, `tx_undo` and `inspect_status` are reserved meta-tool names. Tools whose pin is quarantined are not listed and never dispatch.
+- Errors the host can act on use the static codes from `errors.ErrorCode`. `PENDING_APPROVAL` is a tool-level error result with `structuredContent.approval_id`, not a JSON-RPC error. `CONFLICT_STALE_STATE` is a tool-level error with a `cloak://tx/{id}/diff` reference.
+- Only results of reads (R0/R1) and resource reads taint a session. The fixed confirmation of a local write does not. `tx_begin` never resets taint. Tainted sessions fall through to `REQUIRE_APPROVAL` for local reads too (Dev A: confirm this is intended).
+- Results are escaped (`escape_untrusted_text`), cloaked and recorded with `record_cloaked_result`. The conflict diff is cloaked before it can reach the host and contains no raw paths.
+
+### Snapshots and undo (Dev B)
+- Relative snapshot locators resolve under a per-server root in `PipelineConfig.snapshot_roots` and may not escape it.
+- A snapshot manifest is bound to the ledger record by the hydrated payload hash and pre-checksum, **not** by `entry_id`, because every ledger transition has its own `entry_id`. `record_compensation` accepts a request id or any of its row ids.
+- Undo history is read from the signed ledger (`committed_r2_entries`), so it survives a restart. A host may undo only its own session's actions; an empty history returns `NOTHING_TO_UNDO`. A conflict changes nothing and leaves entries `COMMITTED` so the undo can be retried; the Control Room needs an unrestricted operator undo (B-05).
+
+### Approvals and deferred execution (Dev B, Dev A)
+- Policy returns the decision; the approval is bound to the hash of the exact hydrated bytes. The host waits `host_wait_seconds`; past that the gateway keeps running the call and returns `PENDING_APPROVAL`. The gateway executes the approved payload itself and the host polls `inspect_status(approval_id)` for the status and retained cloaked result. `inspect_status` reports only and cannot approve or execute.
+- The Control Room (B-05) implements `ApprovalResolver.await_decision` and must return decisions bound to `challenge.call.hydrated_payload_hash`. An unanswered approval expires as a denial.
+- If other calls advance the vault while an approval waits, the pipeline re-prepares the call and uses `rebind_prepared`; if the re-hydrated hash differs the approval is void. Dev B owns the ledger rule: same request, policy, generation, identical hash, unexpired, undispatched, forward revision.
+- After a restart `Pipeline.resume()` rebuilds open approvals from the ledger, re-verifies the pin and binding, and waits for the operator again. Resuming never executes by itself. `Pipeline.start()` recovers `DISPATCHED` to `UNCERTAIN`; `Pipeline.close()` stops waiting tasks. The daemon wiring (C-03) calls `start`, `resume`, and `close`.
+
+### Known limits
+- Taint is per session and not persisted; an approval resumed after a restart runs in a fresh session and its retained result carries the original session's handles.
+- `inspect_status` accepts any ledger id; the id is an unguessable capability issued with `approval_id`.
+- Verified on Windows only. POSIX symlinks, reflink, peer-credential reads and Unix-socket IPC are untested.
+
 ## Decisions requiring verification
 
 | Item | What remains to be established |
