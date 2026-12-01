@@ -42,14 +42,67 @@
 ### Stage 2: Policy & Registry
 
 #### A-03: Tool Bindings Registry & DriftWatch
-**Status:** NOT STARTED  
-**Branch:** —  
+**Status:** SYNCHRONIZED - READY FOR PR  
+**Branch:** `feature/dev-a/a03-registry-pinning` (rebased onto integration@701d75d)  
 **Description:** Implement registry with two-tier pinning
 
-#### A-04: Pure Policy Engine
-**Status:** NOT STARTED  
-**Branch:** —  
+**Completed Work:**
+- ✅ Created `src/cloakroom/registry/` package with:
+  - `bindings.py` (91 LOC): BindingsLoader with fail-closed defaults (R4+OPEN_WORLD+withhold_non_text), server hint merging that only tightens classification, enum coercion for YAML
+  - `pinning.py` (90 LOC): PinningEngine with two-tier hashing (structural + description), high-severity mutation detection, dynamic pattern exemptions
+  - `engine.py` (37 LOC): Registry implementing RegistryPort protocol
+- ✅ Created `tests/unit/test_registry.py` (530+ LOC, 14 tests covering):
+  - Fail-closed defaults for unbound tools
+  - Curated binding overrides
+  - Server hint merging (readOnlyHint, destructiveHint, openWorldHint)
+  - Spoofed hint rejection (cannot weaken curated bindings)
+  - Structural drift detection (immediate quarantine)
+  - High-severity semantic mutations (URLs, secrets, imperatives)
+  - Low-severity drift (review workflow)
+  - Dynamic description pattern exemptions
+  - accept_pin validation and versioning
+- ✅ All 593 total tests passing (14 new registry tests)
+- ✅ Ruff, mypy, lint-imports all pass
+
+**Integration Synchronization:**
+- Rebased from base commit `2266923` to latest integration `701d75d`
+- No conflicts detected (Dev C's changes were frontend, tests, and ledger store only)
+- Minor linting fix applied (Yoda condition in test assertion)
+
+**Key Design Decisions:**
+1. **Fail-Closed Security**: Unbound tools default to R4 + OPEN_WORLD + withhold_non_text
+2. **Hint Merging**: Server hints only tighten, never weaken curated classifications
+3. **Two-Tier Pinning**: Structural hash (schema+binding) → immediate quarantine; description hash → severity-based review
+4. **High-Severity Patterns**: Imperatives, URLs, secrets, exfiltration verbs trigger quarantine
+
+#### A-04: Pure Policy Engine & Taint Tracking
+**Status:** SYNCHRONIZED - READY FOR PR  
+**Branch:** `feature/dev-a/a04-policy-taint-egress` (rebased onto integration@701d75d)  
 **Description:** Implement deterministic policy evaluator with taint tracking
+
+**Completed Work:**
+- ✅ Created `src/cloakroom/policy/` package with:
+  - `egress.py` (63 LOC): Destination extraction via JSONPath, IDNA/punycode normalization, homoglyph detection (mixed-script spoofing), unknown domain flagging
+  - `taint.py` (33 LOC): Per-session TaintTracker with user-only dismiss/reset, TTL-checked declassification grants, tx_begin never resets taint
+  - `engine.py` (31 LOC): Pure PolicyEngine implementing PolicyPort with zero I/O, enforcing complete v2.1 policy matrix
+- ✅ Created `tests/unit/test_policy.py` (620+ LOC, 40 tests covering):
+  - Egress extraction (single/nested/list destinations, IDNA normalization, homoglyph detection)
+  - Taint tracking (add/dismiss sources, user confirmation guards, declassification grants)
+  - Policy matrix (all 7 rules + edge cases): R4 approval, CONFIDENTIAL→OPEN_WORLD hard deny, CONFIDENTIAL+UNTRUSTED→external hard deny, UNTRUSTED→R2/R3 approval, R0/R2 LOCAL_CLOSED allow, R1 untrusted read, R3 approval, default fallback
+- ✅ All 619 total tests passing (40 new policy tests)
+- ✅ 95% branch coverage on policy/engine.py (31 statements, 24 branches)
+- ✅ Ruff, mypy clean
+
+**Integration Synchronization:**
+- Rebased from base commit `2266923` to latest integration `701d75d`
+- No conflicts detected (Dev C's changes were frontend, tests, and ledger store only)
+- Type annotations and linting fixes applied (mypy var annotations, Cyrillic character in comment)
+
+**Key Design Decisions:**
+1. **Pure Policy Engine**: Zero I/O, side-effect-free decide() - all state changes are caller responsibility
+2. **Fail-Secure Matrix**: CONFIDENTIAL data never reaches OPEN_WORLD sinks, untrusted taint blocks reversible writes unless sandboxed
+3. **Homoglyph Detection**: Unicode script analysis flags mixed Cyrillic/Latin spoofing attempts
+4. **User-Only Taint Control**: dismiss_source and reset_clean_context require explicit user_confirmed=True to prevent accidental API misuse
 
 ### Stage 3: Discovery
 
@@ -74,4 +127,4 @@
 
 ---
 
-**Last Updated:** [Date of C-00 integration]
+**Last Updated:** 2026-12-01 (synchronized with integration@701d75d)
