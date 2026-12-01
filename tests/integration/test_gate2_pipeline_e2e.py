@@ -514,3 +514,40 @@ async def test_undo_works_after_a_daemon_restart_and_stays_inside_its_session(
         assert undone["structuredContent"]["status"] == "COMPENSATED"
         assert target.read_text(encoding="utf-8") == "original\n"
         assert list(r.statuses().values()) == ["COMPENSATED"]
+
+
+# -- approvals outlive vault revisions ------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_approval_stays_valid_when_other_calls_change_the_vault_while_it_waits(
+    profile: Path,
+) -> None:
+    async with rig(profile) as r:
+        (r.workspace / "other.txt").write_text(
+            "Reach second.person@example.test\n", encoding="utf-8"
+        )
+        read = await r.call("documents.read_document", {"path": "bill.txt"})
+        (token,) = {t for t in _handles(read) if t.startswith("[EMAIL_")}
+        args = {"filename": "summary.txt", "content": f"Copied {token}"}
+        pending = await r.call("documents.write_note", args, req_id="w-1")
+        approval_id = pending["structuredContent"]["approval_id"]
+
+        # Another host's call mints a brand-new handle while the approval waits, so the
+        # vault revision the approval was prepared against is no longer current.
+        revision = r.composed.pipeline._vault.current_state()  # type: ignore[attr-defined]
+        other = await r.composed.pipeline.call_tool(
+            RequestContext("another-session", "o-1", "gate2"),
+            "documents.read_document",
+            CanonicalPayload({"path": "other.txt"}),
+        )
+        assert any(t != token for t in _handles(other))
+        assert r.composed.pipeline._vault._storage.current_revision() != revision  # type: ignore[attr-defined]
+
+        r.approvals.approve(approval_id)
+        done = await r.call("documents.write_note", args, req_id="w-1")
+        assert done["isError"] is False
+        assert (r.workspace / "summary.txt").read_text(
+            encoding="utf-8"
+        ) == f"Copied {PRIVATE_EMAIL}"
+        assert "FAILED" not in r.statuses().values()

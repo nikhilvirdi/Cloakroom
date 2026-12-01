@@ -375,6 +375,43 @@ class LedgerStore:
                 {"execution_json": replace(state, approver=decision.approver).encode()},
             )
 
+    def rebind_prepared(self, old: PreparedCall, new: PreparedCall) -> WalEntry:
+        """Move an approval-bound call to a newer vault revision without changing its meaning.
+
+        The approval covers the hash of the exact hydrated bytes, not the vault revision, so
+        another call advancing the vault must not void it. Rebinding is therefore allowed only
+        while the call is still awaiting or holding an unexpired approval, for the same request,
+        policy, generation and payload hash, and only forward in revision. Anything else fails.
+        """
+        if (
+            type(old) is not PreparedCall
+            or type(new) is not PreparedCall
+            or old.entry_id != new.entry_id
+            or old.request != new.request
+            or old.policy_action is not PolicyAction.REQUIRE_APPROVAL
+            or new.policy_action is not old.policy_action
+            or not compare_digest(old.hydrated_payload_hash, new.hydrated_payload_hash)
+            or old.vault_revision[0] != new.vault_revision[0]
+            or new.vault_revision[1] < old.vault_revision[1]
+        ):
+            raise LedgerError() from None
+        with self._write() as conn:
+            row = self._latest(conn, old.entry_id)
+            state = _Execution.read(row)
+            state.require_call(row, old)  # the ledger still holds exactly what `old` describes
+            if row["status"] not in (
+                WalStatus.AWAITING_APPROVAL,
+                WalStatus.APPROVED,
+            ) or state.expired(self._now()):
+                raise LedgerError() from None
+            return self._transition(
+                conn,
+                row,
+                WalStatus(row["status"]),
+                {"execution_json": replace(state, vault_revision=new.vault_revision[1]).encode()},
+                same_status=True,
+            )
+
     def verify_preview(self, challenge: ApprovalChallenge) -> None:
         if type(challenge) is not ApprovalChallenge:
             raise LedgerError() from None

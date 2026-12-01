@@ -499,6 +499,30 @@ class Pipeline:
         state.status[entry_id] = "APPROVED"
         return True
 
+    def _current_call(self, state: _SessionState, prepared: PreparedCall) -> PreparedCall:
+        """Re-prepare an approved call at the current vault revision.
+
+        Other calls may have advanced the vault while the approval waited. The approval is
+        bound to the hash of the exact bytes, so an identical re-hydration is rebound; any
+        difference means the approved content no longer exists and the approval is void.
+        """
+        entry_id = prepared.entry_id
+        try:
+            fresh = self._restricted.prepare(
+                prepared.request, entry_id=entry_id, policy_action=prepared.policy_action
+            )
+            if fresh.vault_revision == prepared.vault_revision:
+                return prepared
+            if fresh.hydrated_payload_hash != prepared.hydrated_payload_hash:
+                raise LedgerError() from None
+            self._ledger.rebind_prepared(prepared, fresh)
+        except (LedgerError, VaultError):
+            state.pending.pop(entry_id, None)
+            raise _blocked(
+                ErrorCode.ACTION_DENIED_BY_USER, "Approved content changed; approval void."
+            ) from None
+        return fresh
+
     def _abort(self, entry_id: str) -> None:
         with suppress(LedgerError):  # past RESERVED: expiry or recovery will close it
             self._ledger.deny_request(entry_id)
@@ -528,6 +552,8 @@ class Pipeline:
         prepared: PreparedCall,
         entry_id: str,
     ) -> dict[str, Any]:
+        if prepared.policy_action is PolicyAction.REQUIRE_APPROVAL:
+            prepared = self._current_call(state, prepared)
         receipt: SnapshotReceipt | None = None
         target: SnapshotTarget | None = None
         if binding.r_class is ReversibilityClass.R2:  # stage 6

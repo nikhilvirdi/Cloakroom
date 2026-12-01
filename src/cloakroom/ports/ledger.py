@@ -149,6 +149,15 @@ class LedgerPort(Protocol):
         """
         ...
 
+    def rebind_prepared(self, old: PreparedCall, new: PreparedCall) -> WalEntry:
+        """Advance an approval-bound call to a newer vault revision with an identical payload.
+
+        Allowed only for the same request, policy, vault generation and hydrated payload hash,
+        while the approval is unexpired and the call has not dispatched. Appends a signed
+        same-status row; any mismatch raises and leaves the approval untouched.
+        """
+        ...
+
     def committed_r2_entries(self, tx_id: str) -> list[WalEntry]:
         """Return the latest committed, snapshot-backed R2 row per request in a transaction.
 
