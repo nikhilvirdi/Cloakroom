@@ -302,11 +302,13 @@ class SnapshotEngine:
             if entry.pre_checksum is None or entry.post_checksum is None:
                 raise SnapshotError() from None
             ref = entry.pre_snapshot_ref
-            if ref != self._store.ref_for(entry.entry_id):
-                raise SnapshotError() from None
+            # Each ledger transition has its own entry_id, so the manifest is bound to the
+            # signed record by what the ledger kept from dispatch: payload hash and pre-state.
             meta = self._load(ref)
-            if meta.entry_id != entry.entry_id or not compare_digest(
-                meta.pre.checksum, entry.pre_checksum
+            if (
+                entry.hydrated_payload_hash is None
+                or not compare_digest(meta.payload_hash, entry.hydrated_payload_hash)
+                or not compare_digest(meta.pre.checksum, entry.pre_checksum)
             ):
                 raise SnapshotError() from None
             steps.append(_Step(entry, ref, meta, self._backends[meta.kind]))

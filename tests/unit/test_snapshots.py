@@ -956,3 +956,22 @@ def test_sqlite_staging_and_restore_reject_bad_inputs(h: Harness, work: Path) ->
         backend.stage(
             h.store.ref_for(target.call.entry_id), "pre", replace(meta.pre, checksum="0" * 64)
         )
+
+
+def test_ledger_transition_ids_differ_from_the_capture_id_and_still_restore(
+    h: Harness, work: Path
+) -> None:
+    """The real ledger gives every transition its own entry_id; binding uses the payload hash."""
+    path = work / "a.txt"
+    path.write_bytes(b"x")
+    entry = h.write_file(path, b"y")
+    committed = replace(entry, entry_id="ledger-committed-row")
+    forged = replace(entry, entry_id="other-row", hydrated_payload_hash="9" * 64)
+    missing = replace(entry, entry_id="third-row", hydrated_payload_hash=None)
+    for bad in (forged, missing):
+        assert h.engine.verify_and_restore_lifo([bad]).status == "COMPENSATION_FAILED"
+    assert path.read_bytes() == b"y"
+    report = h.engine.verify_and_restore_lifo([committed])
+    assert report.status == "COMPENSATED"
+    assert report.restored_entry_ids == ("ledger-committed-row",)
+    assert path.read_bytes() == b"x"
