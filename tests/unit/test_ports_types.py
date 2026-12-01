@@ -1,14 +1,12 @@
 """Unit tests for hexagonal port data structures."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
 from cloakroom.ports.types import (
     Confidentiality,
-    DeclassificationGrant,
     HandleMetadata,
-    HydratedPreview,
     Integrity,
     PinStatus,
     PinVerificationResult,
@@ -89,7 +87,7 @@ def test_handle_metadata_immutable() -> None:
 
 def test_taint_source_defaults() -> None:
     """TaintSource has expected defaults."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     source = TaintSource(
         source_id="src_1",
         tool_id="server.tool",

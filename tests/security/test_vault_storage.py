@@ -23,7 +23,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cloakroom.configuration.models import Entity, Gazetteer, GazetteerAlias
 from cloakroom.contracts import BlockedRestore, RestoreBlockReason, Restored
 from cloakroom.errors import VaultError
-from cloakroom.vault import _keychain, _owner, storage
+from cloakroom.vault import _envelope, _keychain, _owner, storage
 from cloakroom.vault.canonicalizer import Canonicalizer
 from cloakroom.vault.engine import VaultEngine
 from cloakroom.vault.storage import VaultStorage
@@ -68,7 +68,7 @@ class _Profile:
 
     @property
     def database(self) -> Path:
-        return self.directory / "vault.sqlite3"
+        return self.directory / "vault.db"
 
     @property
     def enrollment(self) -> storage._Enrollment:
@@ -90,6 +90,11 @@ def _sqlite(path: Path) -> Iterator[sqlite3.Connection]:
         yield database
 
 
+def _read_local(vault: VaultStorage, entity: Entity, number: int) -> bytes | None:
+    with vault._restore_snapshot({(entity, number)}) as (_, values):
+        return None if values is None else values[entity, number][0]
+
+
 def _seed(vault: VaultStorage, number: int = 1) -> None:
     vault.store_entity("PERSON", number, canonical=_CANONICAL, restore_value=_RESTORE)
 
@@ -104,46 +109,45 @@ def test_explicit_enrollment_keeps_independent_keys_in_native_store(profile: _Pr
         assert vault.lookup_by_canonical("PERSON", _CANONICAL) is None
         _seed(vault)
     with pytest.raises(VaultError):
-        vault.decrypt_by_token("PERSON", 1)
+        _read_local(vault, "PERSON", 1)
 
     record = profile.enrollment
     assert record.pending_commit is None
     assert record.nonce_floor == 1
     assert record.token_floors == {"PERSON": 1}
-    aes = profile.keychain.entries[record.key_id + ":aes"]
-    hmac = profile.keychain.entries[record.key_id + ":hmac"]
-    assert len(bytes.fromhex(aes)) == len(bytes.fromhex(hmac)) == 32
-    assert aes != hmac
-    assert profile.keychain.writes[:4] == [
-        storage._ENROLLMENT,
-        record.key_id + ":aes",
-        record.key_id + ":hmac",
-        storage._ENROLLMENT,
-    ]
+    account = record.master_id + ":master"
+    master = bytes.fromhex(profile.keychain.entries[account])
+    with _sqlite(profile.database) as database:
+        wrapped = database.execute("SELECT wrapped_keys FROM vault_state").fetchone()[0]
+    material = _envelope.unwrap(master, wrapped, storage._wrap_context(record))
+    assert len(material) == 64
+    assert material[:32] != material[32:] and master not in (material[:32], material[32:])
+    assert set(profile.keychain.entries) == {account, storage._ENROLLMENT}
+    assert profile.keychain.writes[:3] == [storage._ENROLLMENT, account, storage._ENROLLMENT]
     assert not list(profile.directory.glob("*.key"))
 
     with VaultStorage.open() as reopened:
         assert reopened.lookup_by_canonical("PERSON", _CANONICAL) == 1
-        assert reopened.decrypt_by_token("PERSON", 1) == _RESTORE
+        assert _read_local(reopened, "PERSON", 1) == _RESTORE
 
 
 @pytest.mark.parametrize(
-    "failure", ["missing", "bad-hmac", "wrong-aes", "wrong-hmac", "access-denied"]
+    "failure", ["missing", "malformed", "wrong-key", "noncanonical", "access-denied"]
 )
 def test_missing_invalid_or_unavailable_keys_never_trigger_replacement(
     profile: _Profile, failure: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     with VaultStorage.initialize():
         pass
-    key_id = profile.enrollment.key_id
+    account = profile.enrollment.master_id + ":master"
     if failure == "missing":
-        del profile.keychain.entries[key_id + ":aes"]
-    elif failure == "bad-hmac":
-        profile.keychain.entries[key_id + ":hmac"] = _PRIVATE
-    elif failure == "wrong-aes":
-        profile.keychain.entries[key_id + ":aes"] = bytes(32).hex()
-    elif failure == "wrong-hmac":
-        profile.keychain.entries[key_id + ":hmac"] = bytes(32).hex()
+        del profile.keychain.entries[account]
+    elif failure == "malformed":
+        profile.keychain.entries[account] = _PRIVATE
+    elif failure == "wrong-key":
+        profile.keychain.entries[account] = bytes(32).hex()
+    elif failure == "noncanonical":
+        profile.keychain.entries[account] = "A" + "0" * 63
     else:
         profile.keychain.deny_reads = True
 
@@ -210,9 +214,9 @@ def test_typed_lookup_preserves_lossless_analytical_identity_and_distinct_versio
         assert vault.lookup_by_canonical("EMAIL", _CANONICAL) is None
         assert vault.lookup_by_canonical("AMOUNT", b"USD 12.5", restore_value=b"12.50") == 1
         assert vault.lookup_by_canonical("AMOUNT", b"USD 12.5", restore_value=b"12.5") == 2
-        assert vault.decrypt_by_token("AMOUNT", 1) == b"12.50"
-        assert vault.decrypt_by_token("AMOUNT", 2) == b"12.5"
-        assert vault.decrypt_by_token("EMAIL", 1) is None
+        assert _read_local(vault, "AMOUNT", 1) == b"12.50"
+        assert _read_local(vault, "AMOUNT", 2) == b"12.5"
+        assert _read_local(vault, "EMAIL", 1) is None
 
     with _sqlite(profile.database) as database:
         digests = [item[0] for item in database.execute("SELECT lookup_digest FROM entities")]
@@ -229,10 +233,10 @@ def test_digest_hit_must_match_decrypted_identity(
             with pytest.raises(VaultError):
                 vault.lookup_by_canonical("PERSON", b"unrelated person")
             with pytest.raises(VaultError):
-                vault.decrypt_by_token("PERSON", 1)
+                _read_local(vault, "PERSON", 1)
     # Reopen cleanly with intact keys and real _lookup_digest so decrypt_by_token exercises _decrypt.
     with VaultStorage.open() as reopened, pytest.raises(VaultError):
-        reopened.decrypt_by_token("PERSON", 1)
+        _read_local(reopened, "PERSON", 1)
 
 
 @pytest.mark.parametrize(
@@ -255,7 +259,7 @@ def test_row_tampering_fails_authentication_and_reopen(
         with _sqlite(profile.database) as database:
             database.execute(f"UPDATE entities SET {column} = ? WHERE number = 1", (value,))
         with pytest.raises(VaultError):
-            vault.decrypt_by_token(entity_type, number)
+            _read_local(vault, entity_type, number)
     with pytest.raises(VaultError), VaultStorage.open():
         pytest.fail("The authenticated inventory must reject modified rows")
 
@@ -294,7 +298,7 @@ def test_lease_exhaustion_precedes_encryption_and_preserves_the_floor(
             vault.store_entity("ORG", 1, canonical=_CANONICAL, restore_value=_RESTORE)
     assert profile.enrollment.nonce_floor == 1
     with VaultStorage.open() as vault:
-        assert vault.decrypt_by_token("ORG", 1) is None
+        assert _read_local(vault, "ORG", 1) is None
 
 
 def test_failed_transaction_rolls_back_mapping_and_marker_but_burns_reservations(
@@ -313,7 +317,7 @@ def test_failed_transaction_rolls_back_mapping_and_marker_but_burns_reservations
         assert _PRIVATE not in "".join(traceback.format_exception(error.value))
         assert error.value.__context__ is None
         with pytest.raises(VaultError):
-            vault.decrypt_by_token("PERSON", 9)
+            _read_local(vault, "PERSON", 9)
 
     with _sqlite(profile.database) as database:
         assert database.execute("SELECT number FROM entities").fetchall() == [(9,)]
@@ -362,8 +366,8 @@ def test_busy_session_refuses_an_operation_without_changing_state(
         _seed(vault)
         monkeypatch.setattr(storage, "_BUSY_TIMEOUT", 0.01)
         with vault._lock, pytest.raises(VaultError):
-            vault.decrypt_by_token("PERSON", 1)
-        assert vault.decrypt_by_token("PERSON", 1) == _RESTORE
+            _read_local(vault, "PERSON", 1)
+        assert _read_local(vault, "PERSON", 1) == _RESTORE
 
 
 def test_confirmation_failure_after_commit_withholds_the_mapping(profile: _Profile) -> None:
@@ -378,7 +382,7 @@ def test_confirmation_failure_after_commit_withholds_the_mapping(profile: _Profi
         with pytest.raises(VaultError):
             _seed(vault)
         with pytest.raises(VaultError):
-            vault.decrypt_by_token("PERSON", 1)
+            _read_local(vault, "PERSON", 1)
 
     assert profile.enrollment.commit_id == previous
     assert (profile.directory / "keychain.pending").is_file()
@@ -393,7 +397,7 @@ def test_confirmation_failure_after_commit_withholds_the_mapping(profile: _Profi
 
 def test_failed_enrollment_provisions_no_database_and_remains_fenced(profile: _Profile) -> None:
     def deny_key_entry(account: str, _data: str) -> None:
-        if account.endswith(":hmac"):
+        if account.endswith(":master"):
             raise PermissionError(_PRIVATE)
 
     profile.keychain.before_set = deny_key_entry
@@ -502,7 +506,7 @@ def test_sqlite_wal_and_backup_never_contain_originals_canonical_text_or_keys(
         reader.execute("BEGIN")
         reader.execute("SELECT count(*) FROM entities").fetchone()
         _seed(vault)
-        recorded_wal = profile.database.with_name("vault.sqlite3-wal").read_bytes()
+        recorded_wal = profile.database.with_name("vault.db-wal").read_bytes()
         other_connection = sqlite3.connect(profile.database)
         with closing(other_connection), _sqlite(backup) as destination:
             other_connection.backup(destination)
@@ -839,9 +843,9 @@ def test_maintenance_recovers_once_from_verified_source_or_target(
                 def partial(
                     keychain: _keychain._Keychain, account: str, *, deadline: float
                 ) -> None:
-                    if account.endswith(":hmac"):
-                        interrupt()
                     delete(keychain, account, deadline=deadline)
+                    if account == original.master_id + ":master":
+                        interrupt()
 
                 patch.setattr(_keychain._Keychain, "delete", partial)
             else:
@@ -902,7 +906,7 @@ def test_ambiguous_key_deletion_fences_maintenance_and_survives_restart(profile:
         assert _PRIVATE not in repr(failure.value)
     assert profile.enrollment.pending_commit is not None
     assert (profile.directory / "keychain.pending").is_file()
-    assert prior.key_id + ":aes" in profile.keychain.entries
+    assert prior.key_id + ":master" in profile.keychain.entries
     profile.keychain.before_delete = None
     with pytest.raises(VaultError), VaultStorage.recover():
         pytest.fail("An ambiguous mutation needs independent quiescence evidence")
@@ -958,7 +962,7 @@ def test_initial_enrollment_resumes_existing_intent_and_never_replaces_keys(
     keys = {
         name: value for name, value in profile.keychain.entries.items() if name.startswith(key_id)
     }
-    assert len(keys) == 2
+    assert set(keys) == {key_id + ":master"}
     with VaultStorage.recover() as session:
         assert VaultEngine(session).mint_or_reuse("PERSON", "Fictional") == "[PERSON_1]"
     assert all(profile.keychain.entries[name] == value for name, value in keys.items())
@@ -986,7 +990,7 @@ def test_current_backup_reopens_and_declared_coordinated_rollback_is_fenced(
     # Undisclosed coordinated rollback is indistinguishable when both trusted stores agree.
     profile.keychain.entries = baseline_entries
     with VaultStorage.open() as session:
-        assert session.decrypt_by_token("PERSON", 1) == b'"Fictional"'
+        assert _read_local(session, "PERSON", 1) == b'"Fictional"'
 
     VaultStorage.fence_rollback()
     for start in (VaultStorage.open, VaultStorage.recover, VaultStorage.initialize):
@@ -1102,7 +1106,7 @@ def test_rotation_preflight_preserves_authenticated_source_at_token_capacity(
             session.rotate()
         assert profile.enrollment == before
         assert profile.keychain.entries == keys
-        assert session.decrypt_by_token("PERSON", 3) == _RESTORE
+        assert _read_local(session, "PERSON", 3) == _RESTORE
 
 
 def test_rotation_capacity_recovery_retains_source_and_burns_reserved_numbers(
@@ -1131,8 +1135,8 @@ def test_rotation_capacity_recovery_retains_source_and_burns_reserved_numbers(
         assert active.pending_commit is None
         assert active.generation_id == source.generation_id
         assert active.token_floors["PERSON"] == 3
-        assert recovered.decrypt_by_token("PERSON", 2) == _RESTORE
-        assert recovered.decrypt_by_token("PERSON", 3) is None
+        assert _read_local(recovered, "PERSON", 2) == _RESTORE
+        assert _read_local(recovered, "PERSON", 3) is None
         assert not any(key.startswith(target_key) for key in profile.keychain.entries)
         with pytest.raises(VaultError):
             recovered.store_entity("PERSON", 3, canonical=b"unused", restore_value=b'"unused"')
@@ -1202,7 +1206,7 @@ def test_rotation_recovers_from_partial_key_creation_and_reservation_write_failu
                             raise OSError(_PRIVATE)
                     elif (
                         m == "partial-new-keys"
-                        and account.endswith(":hmac")
+                        and account.endswith(":master")
                         and account.startswith(cap.get("key_id", "none"))
                     ):
                         raise OSError(_PRIVATE)
@@ -1267,7 +1271,7 @@ def test_cross_vault_and_cross_generation_row_transplant_fails_authentication(
         patch.setattr(_keychain, "_native_backend", lambda: other_keychain)
         with VaultStorage.initialize() as session_b:
             assert VaultEngine(session_b).mint_or_reuse("PERSON", "Bob Vault B") == "[PERSON_1]"
-            with _sqlite(other_dir / "vault.sqlite3") as db_b:
+            with _sqlite(other_dir / "vault.db") as db_b:
                 vault_b_row = db_b.execute(f"SELECT {storage._COLUMNS} FROM entities").fetchone()
 
     assert gen1_row is not None and gen2_row is not None and vault_b_row is not None
@@ -1346,7 +1350,7 @@ def test_multi_row_swap_tag_flip_floor_tampering_and_mid_session_deletion_fail(
         with _sqlite(profile.database) as db:
             db.execute("DELETE FROM entities WHERE number = 2")
         with pytest.raises(VaultError):
-            live.decrypt_by_token("PERSON", 1)
+            _read_local(live, "PERSON", 1)
     profile.database.write_bytes(baseline)
 
 
@@ -1362,7 +1366,7 @@ def test_fresh_session_decrypt_and_analytical_collision_reject_mismatch(
         with VaultStorage.open() as s1, pytest.raises(VaultError):
             s1.lookup_by_canonical("AMOUNT", b"USD\0\0\0\x050:125:-1", restore_value=b"12.5")
     with VaultStorage.open() as s2, pytest.raises(VaultError):
-        s2.decrypt_by_token("AMOUNT", 1)
+        _read_local(s2, "AMOUNT", 1)
 
 
 def test_pre_rotation_and_wal_sidecar_rollback_and_mismatched_recovery_fail(
@@ -1375,8 +1379,8 @@ def test_pre_rotation_and_wal_sidecar_rollback_and_mismatched_recovery_fail(
         reader.execute("SELECT count(*) FROM entities").fetchone()
         assert VaultEngine(session).mint_or_reuse("PERSON", "Bob Uncheckpointed") == "[PERSON_2]"
         c1_db = profile.database.read_bytes()
-        c1_wal = profile.database.with_name("vault.sqlite3-wal").read_bytes()
-        c1_shm = profile.database.with_name("vault.sqlite3-shm").read_bytes()
+        c1_wal = profile.database.with_name("vault.db-wal").read_bytes()
+        c1_shm = profile.database.with_name("vault.db-shm").read_bytes()
 
     # Advance vault through checkpoint and rotate.
     with VaultStorage.open() as session:
@@ -1386,8 +1390,8 @@ def test_pre_rotation_and_wal_sidecar_rollback_and_mismatched_recovery_fail(
 
     # Restore C1 DB + uncheckpointed WAL snapshot against Gen2 enrollment -> must fail open & recover.
     profile.database.write_bytes(c1_db)
-    profile.database.with_name("vault.sqlite3-wal").write_bytes(c1_wal)
-    profile.database.with_name("vault.sqlite3-shm").write_bytes(c1_shm)
+    profile.database.with_name("vault.db-wal").write_bytes(c1_wal)
+    profile.database.with_name("vault.db-shm").write_bytes(c1_shm)
     with pytest.raises(VaultError), VaultStorage.open():
         pytest.fail("Stale DB+WAL replay across rotation must fail open")
     with pytest.raises(VaultError), VaultStorage.recover():
@@ -1417,7 +1421,7 @@ def test_hardlinked_vault_artifacts_and_concurrent_process_open_fail_closed(
     with VaultStorage.initialize() as session:
         _seed(session)
 
-    # Hardlink vault.sqlite3 from a sibling file (st_nlink > 1) -> _check_private must fail closed.
+    # Hardlink vault.db from a sibling file (st_nlink > 1) -> _check_private must fail closed.
     decoy = profile.directory / "hardlink-alias.sqlite3"
     os.link(profile.database, decoy)
     with pytest.raises(VaultError), VaultStorage.open():
@@ -1464,7 +1468,7 @@ with patch.object(storage, "_profile_directory", return_value=Path(sys.argv[1]))
     assert result.stdout == result.stderr == b""
 
 
-def test_keychain_readback_mismatch_symmetric_keys_enrollment_tamper_and_platform_guards(
+def test_keychain_readback_mismatch_envelope_enrollment_and_platform_guards(
     profile: _Profile, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # 1. Readback mismatch on set_password & no-op delete_password leave keychain.pending fence.
@@ -1507,20 +1511,18 @@ def test_keychain_readback_mismatch_symmetric_keys_enrollment_tamper_and_platfor
                 session.wipe()
         assert (dir_del / "keychain.pending").is_file()
 
-    # 2. Symmetric AES == HMAC key, uppercase hex key, and tampered enrollment JSON fail closed.
+    # Identical data keys, noncanonical master material, and tampered enrollment fail closed.
     with VaultStorage.initialize() as session:
         _seed(session)
     saved_enrollment = profile.keychain.entries[storage._ENROLLMENT]
-    aes_key = profile.keychain.entries[profile.enrollment.key_id + ":aes"]
-    hmac_key = profile.keychain.entries[profile.enrollment.key_id + ":hmac"]
-
-    profile.keychain.entries[profile.enrollment.key_id + ":hmac"] = aes_key
-    with pytest.raises(VaultError), VaultStorage.open():
-        pytest.fail("Identical AES and HMAC keys must be rejected")
-    profile.keychain.entries[profile.enrollment.key_id + ":hmac"] = hmac_key.upper()
+    account = profile.enrollment.master_id + ":master"
+    master = profile.keychain.entries[account]
+    with pytest.raises(VaultError):
+        storage._key_material(bytes(64), bytes(_envelope._WRAPPED_SIZE))
+    profile.keychain.entries[account] = "A" + master[1:]
     with pytest.raises(VaultError), VaultStorage.open():
         pytest.fail("Non-canonical uppercase hex key must be rejected")
-    profile.keychain.entries[profile.enrollment.key_id + ":hmac"] = hmac_key
+    profile.keychain.entries[account] = master
 
     tampered = json.loads(saved_enrollment)
     vault_id = tampered["vault_id"]
@@ -1801,7 +1803,7 @@ def test_private_directory_and_dacl_enforcement_fail_closed(
         with VaultStorage.initialize() as session:
             _seed(session)
 
-        # Granting an extra ACE on vault.sqlite3 or unprotecting directory DACL fails _check_private.
+        # Granting an extra ACE on vault.db or unprotecting directory DACL fails _check_private.
         user_sid = _owner._windows_sid()
         world_sid = security.ConvertStringSidToSid("S-1-1-0")
         descriptor = security.GetNamedSecurityInfo(
@@ -2114,4 +2116,4 @@ def test_restore_representation_validation_classification_and_session_preservati
             RestoreBlockReason.VAULT_UNAVAILABLE
         )
         with pytest.raises(VaultError):
-            session.decrypt_by_token("PERSON", 1)
+            _read_local(session, "PERSON", 1)

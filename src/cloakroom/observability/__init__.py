@@ -31,6 +31,7 @@ class Event(StrEnum):
     CONFIGURATION_VALIDATED = "configuration.validated"
     CONFIGURATION_FAILED = "configuration.failed"
     APPLICATION_FAILED = "application.failed"
+    UNKNOWN_HANDLE_RATE_LIMIT = "vault.unknown_handle_rate_limit"
 
 
 _LOGGER = "cloakroom"

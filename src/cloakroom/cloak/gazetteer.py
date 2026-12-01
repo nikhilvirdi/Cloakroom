@@ -11,11 +11,11 @@ from uuid import uuid4
 
 import ahocorasick_rs
 
+from cloakroom._privacy.identity import _TITLE, _text_key, normalize_entity
 from cloakroom.cloak._spans import TextSpan, resolve_overlaps
 from cloakroom.configuration.models import Entity, GazetteerAlias, alias_bindings
 from cloakroom.configuration.models import Gazetteer as GazetteerConfig
 from cloakroom.errors import PrivacyPipelineError, VaultError
-from cloakroom.vault.identity import _TITLE, _text_key, normalize_entity
 
 _VALID_ENTITIES: Final[frozenset[str]] = frozenset(get_args(Entity))
 _TEXT_KEY_ENTITIES: Final[frozenset[str]] = frozenset({"PERSON", "ORG", "ADDR", "DATE", "AMOUNT"})

@@ -10,13 +10,14 @@ from hashlib import sha256
 from typing import Any, NamedTuple, Protocol, runtime_checkable
 from uuid import uuid4
 
+from cloakroom._privacy.custom_regex import StepBudget
+from cloakroom._privacy.encoding import _HANDLE_START, _MAX_ENTRIES, _MAX_INVENTORY_BYTES
 from cloakroom.canonical import _Number, canonical_object, parse_lossless_json, render_lossless_json
 from cloakroom.cloak._spans import TextSpan as TextSpan
 from cloakroom.cloak._spans import resolve_overlaps
-from cloakroom.cloak.content_filter import ContentFilter
-from cloakroom.cloak.custom_regex import StepBudget
+from cloakroom.cloak.content_filter import ContentFilter, is_supported_media
 from cloakroom.cloak.detectors import Detection, Detector
-from cloakroom.cloak.escaping import escape_literal_handles
+from cloakroom.cloak.escaping import escape_literal_handles, neutralize_untrusted_markdown
 from cloakroom.cloak.gazetteer import Gazetteer
 from cloakroom.cloak.policy import (
     PolicyEvaluator,
@@ -58,7 +59,15 @@ from cloakroom.contracts import (
     check_for_publication,
 )
 from cloakroom.errors import GatewayError, PolicyError, PrivacyPipelineError, VaultError
-from cloakroom.vault.engine import VaultEngine
+from cloakroom.ports.types import (
+    Confidentiality,
+    HandleMetadata,
+    Integrity,
+    SinkClass,
+    ToolBinding,
+    VaultRevision,
+)
+from cloakroom.ports.vault import VaultAllocationPlan
 
 _TreePath = tuple[str | int, ...]
 _SpanMap = dict[PipelinePath, SpanIntervals]
@@ -95,6 +104,27 @@ class RestorableVault(Protocol):
     ) -> RestoreResult: ...
 
     def list_vault_summary(self) -> list[dict[str, Any]]: ...
+
+
+class _CloakAllocation(VaultAllocationPlan, ProtectedVault, Protocol):
+    def _mint_historical_date(
+        self, value: str, canonical: bytes, *, identity_scope: str | None, generation_id: str
+    ) -> str: ...
+
+
+@runtime_checkable
+class _PlanningVault(Pseudonymiser, ProtectedVault, Protocol):
+    def preview_mints(
+        self,
+        session_id: str | None = None,
+        *,
+        max_entries: int,
+        max_bytes: int,
+    ) -> _CloakAllocation: ...
+
+    def materialize(
+        self, plan: VaultAllocationPlan, issued_handles: tuple[HandleMetadata, ...]
+    ) -> VaultRevision: ...
 
 
 class TextScanner(Protocol):
@@ -206,6 +236,30 @@ def _count_tree_nodes(node: object, budget: PipelineBudget) -> None:
     elif type(node) is list:
         for item in node:
             _count_tree_nodes(item, budget)
+
+
+def _sanitize_source(value: object, integrity: Integrity, *, allow_media: bool) -> object:
+    def sanitize(text: str) -> str:
+        text = _HANDLE_START.sub(lambda match: "⟦" + match[0][1:], text)
+        if integrity is Integrity.UNTRUSTED:
+            text = neutralize_untrusted_markdown(text)
+        return text
+
+    if type(value) is str:
+        return sanitize(value)
+    if type(value) is list:
+        return [_sanitize_source(item, integrity, allow_media=allow_media) for item in value]
+    if type(value) is dict:
+        if allow_media and is_supported_media(value):
+            return value
+        result: dict[str, object] = {}
+        for key, item in value.items():
+            clean = sanitize(key)
+            if clean in result:
+                raise PrivacyPipelineError() from None
+            result[clean] = _sanitize_source(item, integrity, allow_media=allow_media)
+        return result
+    return value
 
 
 class CloakEngine:
@@ -333,6 +387,9 @@ class CloakEngine:
             ):
                 vault_aliases = raw_aliases
 
+        self._identifier_aliases = tuple(
+            group for group in vault_aliases if tier_for_entity(group.entity) == "identifier"
+        )
         self._tripwire = PayloadTripwire(
             policy=self._policy,
             gazetteer=gazetteer,
@@ -472,17 +529,19 @@ class CloakEngine:
         expected_vault_generation_id: str | None = None,
     ) -> CloakPassResult:
         """Parse UTF-8 JSON losslessly and return sanitized output plus provenance metadata."""
-        return self._cloak_json_internal(
-            document,
+        try:
+            raw = document.encode("utf-8") if isinstance(document, str) else document
+            parsed = parse_lossless_json(raw)
+        except (UnicodeError, PolicyError):
+            return CloakPassResult(Withheld(WithholdReason.PIPELINE_FAILURE))
+        return self.cloak_with_metadata(
+            parsed,
             server_id=server_id,
             tool_name=tool_name,
             identity_scope=identity_scope,
-            verified_paths=frozenset(),
-            verified_spans={},
-            budget=self._new_budget(),
             expected_policy_revision=expected_policy_revision,
             expected_vault_generation_id=expected_vault_generation_id,
-        )[0]
+        )
 
     def cloak_with_metadata(
         self,
@@ -495,17 +554,41 @@ class CloakEngine:
         expected_vault_generation_id: str | None = None,
     ) -> CloakPassResult:
         """Execute content filtering, field policies, and configured scanners fail-closed."""
-        return self._cloak_internal(
-            payload,
-            server_id=server_id,
-            tool_name=tool_name,
-            identity_scope=identity_scope,
-            verified_paths=frozenset(),
-            verified_spans={},
-            budget=self._new_budget(),
-            expected_policy_revision=expected_policy_revision,
-            expected_vault_generation_id=expected_vault_generation_id,
-        )[0]
+        try:
+            plan = self._allocation_plan(None)
+            result, _, _, _ = self._cloak_internal(
+                payload,
+                server_id=server_id,
+                tool_name=tool_name,
+                identity_scope=identity_scope,
+                verified_paths=frozenset(),
+                verified_spans={},
+                budget=self._new_budget(),
+                expected_policy_revision=expected_policy_revision,
+                expected_vault_generation_id=expected_vault_generation_id,
+                allocation=plan,
+            )
+            if plan is not None and type(result.result) is CloakCandidate:
+                self._commit_plan(plan, ())
+            return result
+        except (PrivacyPipelineError, VaultError):
+            return CloakPassResult(Withheld(WithholdReason.PIPELINE_FAILURE))
+
+    def _allocation_plan(self, session_id: str | None) -> _CloakAllocation | None:
+        vault = self._pseudonymiser
+        if isinstance(vault, _PlanningVault):
+            return vault.preview_mints(
+                session_id, max_entries=_MAX_ENTRIES, max_bytes=_MAX_INVENTORY_BYTES
+            )
+        if session_id is not None or isinstance(vault, ProtectedVault):
+            raise PrivacyPipelineError() from None
+        return None
+
+    def _commit_plan(self, plan: _CloakAllocation, issued: tuple[HandleMetadata, ...]) -> None:
+        vault = self._pseudonymiser
+        if not isinstance(vault, _PlanningVault):
+            raise PrivacyPipelineError() from None
+        vault.materialize(plan, issued)
 
     def publish(
         self,
@@ -517,106 +600,119 @@ class CloakEngine:
         identity_scope: str | None = None,
         expected_policy_revision: str | None = None,
         expected_vault_generation_id: str | None = None,
+        session_id: str | None = None,
+        origin_entry_id: str | None = None,
+        integrity: Integrity = Integrity.UNTRUSTED,
+        binding: ToolBinding | None = None,
     ) -> CheckedJson | Withheld:
-        """Cloak ``payload`` and gate publication through tripwire verification and at most one recloak."""
+        """Verify the exact output before committing any mappings or session handles."""
         try:
+            if type(integrity) is not Integrity:
+                raise PrivacyPipelineError() from None
+            if (session_id is None) != (origin_entry_id is None):
+                raise PrivacyPipelineError() from None
+            if binding is not None:
+                if (
+                    type(binding) is not ToolBinding
+                    or server_id not in ("", binding.server_id)
+                    or tool_name not in ("", binding.tool_name)
+                ):
+                    raise PrivacyPipelineError() from None
+                server_id, tool_name = binding.server_id, binding.tool_name
+            allow_media = binding is not None and binding.content_policy == "allow_media"
             budget = self._new_budget()
             gaze = self._gazetteer
             gaze_revision = gaze.revision if gaze is not None else None
-            start_policy_rev, start_gen_id = self._verify_revisions(
+            start_policy, start_generation = self._verify_revisions(
                 expected_policy_revision=expected_policy_revision,
                 expected_vault_generation_id=expected_vault_generation_id,
             )
-        except PrivacyPipelineError:
+            allocation = self._allocation_plan(session_id)
+        except (PrivacyPipelineError, VaultError):
             return Withheld(WithholdReason.PIPELINE_FAILURE)
 
-        pass1, active_text, active_paths, active_spans = self._cloak_internal(
-            payload,
-            server_id=server_id,
-            tool_name=tool_name,
-            identity_scope=identity_scope,
-            verified_paths=frozenset(),
-            verified_spans={},
-            budget=budget,
-            expected_policy_revision=start_policy_rev,
-            expected_vault_generation_id=start_gen_id,
-        )
-
-        checked_state: tuple[str, int] | None = None
-
-        def _check_tripwire(text: str) -> TripwireOutcome:
-            nonlocal checked_state
-            self._verify_revisions(
-                expected_policy_revision=start_policy_rev,
-                expected_vault_generation_id=start_gen_id,
+        def cloak_pass(
+            value: object,
+            paths: frozenset[_TreePath],
+            spans: _SpanMap,
+            *,
+            source_integrity: Integrity | None = None,
+        ) -> tuple[CloakPassResult, str | None, frozenset[_TreePath], _SpanMap]:
+            return self._cloak_internal(
+                value,
+                server_id=server_id,
+                tool_name=tool_name,
+                identity_scope=identity_scope,
+                verified_paths=paths,
+                verified_spans=spans,
+                budget=budget,
+                expected_policy_revision=start_policy,
+                expected_vault_generation_id=start_generation,
+                allocation=allocation,
+                source_integrity=source_integrity,
+                allow_media=allow_media,
             )
-            vault = self._pseudonymiser
-            checked_state = vault.current_state() if isinstance(vault, ProtectedVault) else None
+
+        pass1, active_text, active_paths, active_spans = cloak_pass(
+            payload, frozenset(), {}, source_integrity=integrity if session_id is not None else None
+        )
+        entities = {item.placeholder: item for item in pass1.entities}
+
+        def check(text: str) -> TripwireOutcome:
+            self._verify_revisions(
+                expected_policy_revision=start_policy,
+                expected_vault_generation_id=start_generation,
+            )
             outcome = self._tripwire.check(
                 text,
                 expected_text=active_text,
                 verified_spans=active_spans,
-                expected_policy_revision=start_policy_rev,
-                expected_vault_generation_id=start_gen_id,
+                expected_policy_revision=start_policy,
+                expected_vault_generation_id=start_generation,
                 budget=budget,
+                plan=allocation,
+                allow_media=allow_media,
             )
-            if outcome is TripwireOutcome.CLEAN and tripwire is not None:
-                outcome = tripwire(text)
-            return outcome
+            return tripwire(text) if outcome is TripwireOutcome.CLEAN and tripwire else outcome
 
-        def _recloak(text: str) -> CloakResult:
+        def recloak(text: str) -> CloakResult:
             nonlocal active_text, active_paths, active_spans
-            self._verify_revisions(
-                expected_policy_revision=start_policy_rev,
-                expected_vault_generation_id=start_gen_id,
+            result, active_text, active_paths, active_spans = cloak_pass(
+                parse_lossless_json(text.encode("utf-8")),
+                active_paths if text == active_text else frozenset(),
+                active_spans if text == active_text else {},
             )
-            # Exempt Pass 1 placeholders only when Tripwire returns the exact un-tampered text.
-            if active_text is None or text != active_text:
-                res, next_text, next_paths, next_spans = self._cloak_json_internal(
-                    text,
-                    server_id=server_id,
-                    tool_name=tool_name,
-                    identity_scope=identity_scope,
-                    verified_paths=frozenset(),
-                    verified_spans={},
-                    budget=budget,
-                    expected_policy_revision=start_policy_rev,
-                    expected_vault_generation_id=start_gen_id,
-                )
-            else:
-                res, next_text, next_paths, next_spans = self._cloak_json_internal(
-                    text,
-                    server_id=server_id,
-                    tool_name=tool_name,
-                    identity_scope=identity_scope,
-                    verified_paths=active_paths,
-                    verified_spans=active_spans,
-                    budget=budget,
-                    expected_policy_revision=start_policy_rev,
-                    expected_vault_generation_id=start_gen_id,
-                )
-            active_text = next_text
-            active_paths = next_paths
-            active_spans = next_spans
-            return res.result
+            entities.update((item.placeholder, item) for item in result.entities)
+            return result.result
 
-        published = check_for_publication(
-            pass1.result,
-            tripwire=_check_tripwire,
-            recloak=_recloak,
-        )
+        published = check_for_publication(pass1.result, tripwire=check, recloak=recloak)
         if type(published) is CheckedJson:
             try:
                 self._verify_revisions(
-                    expected_policy_revision=start_policy_rev,
-                    expected_vault_generation_id=start_gen_id,
+                    expected_policy_revision=start_policy,
+                    expected_vault_generation_id=start_generation,
                 )
-                vault = self._pseudonymiser
-                if isinstance(vault, ProtectedVault) and vault.current_state() != checked_state:
-                    return Withheld(WithholdReason.PIPELINE_FAILURE)
                 if gaze is not None and gaze.revision != gaze_revision:
-                    return Withheld(WithholdReason.PIPELINE_FAILURE)
-            except Exception:
+                    raise PrivacyPipelineError() from None
+                if allocation is not None:
+                    issued: tuple[HandleMetadata, ...] = ()
+                    if session_id is not None and origin_entry_id is not None:
+                        issued = tuple(
+                            HandleMetadata(
+                                item.placeholder,
+                                session_id,
+                                item.entity_type,
+                                Confidentiality.INTERNAL
+                                if item.tier == "analytical"
+                                else Confidentiality.CONFIDENTIAL,
+                                integrity,
+                                origin_entry_id,
+                                frozenset({SinkClass.LOCAL_CLOSED}),
+                            )
+                            for item in entities.values()
+                        )
+                    self._commit_plan(allocation, issued)
+            except (PrivacyPipelineError, VaultError):
                 return Withheld(WithholdReason.PIPELINE_FAILURE)
         return published
 
@@ -699,43 +795,6 @@ class CloakEngine:
         except Exception:
             raise PrivacyPipelineError() from None
 
-    def _cloak_json_internal(
-        self,
-        document: bytes | str,
-        *,
-        server_id: str,
-        tool_name: str,
-        identity_scope: str | None,
-        verified_paths: frozenset[_TreePath],
-        verified_spans: Mapping[PipelinePath, Sequence[tuple[int, int]]],
-        budget: PipelineBudget,
-        expected_policy_revision: str | None,
-        expected_vault_generation_id: str | None,
-    ) -> tuple[CloakPassResult, str | None, frozenset[_TreePath], _SpanMap]:
-        try:
-            raw = document.encode("utf-8") if type(document) is str else document
-            if type(raw) is not bytes:
-                raise PrivacyPipelineError() from None
-            parsed = parse_lossless_json(raw)
-        except (UnicodeError, PolicyError, PrivacyPipelineError):
-            return (
-                CloakPassResult(Withheld(WithholdReason.PIPELINE_FAILURE)),
-                None,
-                frozenset(),
-                {},
-            )
-        return self._cloak_internal(
-            parsed,
-            server_id=server_id,
-            tool_name=tool_name,
-            identity_scope=identity_scope,
-            verified_paths=verified_paths,
-            verified_spans=verified_spans,
-            budget=budget,
-            expected_policy_revision=expected_policy_revision,
-            expected_vault_generation_id=expected_vault_generation_id,
-        )
-
     def _cloak_internal(
         self,
         payload: object,
@@ -748,6 +807,9 @@ class CloakEngine:
         budget: PipelineBudget,
         expected_policy_revision: str | None,
         expected_vault_generation_id: str | None,
+        allocation: _CloakAllocation | None,
+        source_integrity: Integrity | None = None,
+        allow_media: bool = False,
     ) -> tuple[CloakPassResult, str | None, frozenset[_TreePath], _SpanMap]:
         if (
             type(server_id) is not str
@@ -771,20 +833,29 @@ class CloakEngine:
                 expected_vault_generation_id=expected_vault_generation_id,
             )
             filtered = self._filter.filter(
-                payload, consume_node=budget.consume_node, consume_chars=budget.consume_chars
+                payload,
+                consume_node=budget.consume_node,
+                consume_chars=budget.consume_chars,
+                allow_media=allow_media,
             )
 
+            data = (
+                _sanitize_source(filtered.payload, source_integrity, allow_media=allow_media)
+                if source_integrity is not None
+                else filtered.payload
+            )
             vault = self._pseudonymiser
+            minter: Pseudonymiser = allocation if allocation is not None else vault
             stored: _VaultScanner | None = None
             scanners: list[TextScanner] = list(self._scanners)
             if isinstance(vault, ProtectedVault):
-                generation, stored = self._tripwire.vault_scanner(budget)
+                generation, stored = self._tripwire.vault_scanner(budget, plan=allocation)
                 if generation != start_gen_id:
                     raise PrivacyPipelineError() from None
                 scanners.append(stored)
 
             prepared, fields, verified_fields = self._policy._plan_field_policy(
-                filtered.payload,
+                data,
                 server_id=server_id,
                 verified_paths=verified_paths,
                 node_budget_consume=budget.consume_node,
@@ -792,7 +863,7 @@ class CloakEngine:
             )
             protected_keys = self._policy.server_field_names(server_id)
             plans = self._analyze_payload(
-                filtered.payload,
+                data,
                 fields=fields,
                 verified_fields=verified_fields,
                 protected_keys=protected_keys,
@@ -800,9 +871,8 @@ class CloakEngine:
                 scanners=scanners,
                 vault_scanner=stored,
                 budget=budget,
+                allow_media=allow_media,
             )
-            if isinstance(vault, VaultEngine):
-                self._validate_mints(vault, fields, plans, identity_scope)
             self._verify_revisions(
                 expected_policy_revision=start_policy_rev,
                 expected_vault_generation_id=start_gen_id,
@@ -812,6 +882,7 @@ class CloakEngine:
             if (
                 stored is not None
                 and isinstance(vault, ProtectedVault)
+                and allocation is None
                 and vault.current_state() != stored.state
             ):
                 raise PrivacyPipelineError() from None
@@ -821,9 +892,10 @@ class CloakEngine:
                 fields,
                 verified_fields,
                 mint=lambda entity, value: self._mint_value(
-                    entity, value, identity_scope=identity_scope
+                    minter, entity, value, identity_scope=identity_scope
                 ),
                 mint_field=lambda entity, value, measure, date_format: self._mint_value(
+                    minter,
                     entity,
                     value,
                     measure=measure,
@@ -845,6 +917,9 @@ class CloakEngine:
                 entities=entities,
                 plans=plans,
                 identity_scope=identity_scope,
+                minter=minter,
+                allocation=allocation,
+                allow_media=allow_media,
             )
             self._verify_revisions(
                 expected_policy_revision=start_policy_rev,
@@ -883,6 +958,7 @@ class CloakEngine:
         scanners: Sequence[TextScanner],
         vault_scanner: _VaultScanner | None,
         budget: PipelineBudget,
+        allow_media: bool,
     ) -> dict[PipelinePath, _TextAnalysis]:
         """Classify all observations and settle conflicts before any vault mutation."""
         field_by_path: dict[PipelinePath, _FieldProtection] = {
@@ -913,6 +989,10 @@ class CloakEngine:
             if path in verified_fields:
                 return
             if type(node) is dict:
+                if allow_media and is_supported_media(node):
+                    if not protected_keys.isdisjoint(node):
+                        raise PrivacyPipelineError() from None
+                    return
                 for key in sorted(node):
                     observe(key, (*path, DICT_KEY_SENTINEL, key))
                     walk(node[key], (*path, key))
@@ -928,8 +1008,8 @@ class CloakEngine:
 
         walk(payload, ())
         mandatory = Gazetteer()
-        if identifiers:
-            mandatory.build(sorted(identifiers))
+        if identifiers or self._identifier_aliases:
+            mandatory.build(sorted(identifiers), aliases=self._identifier_aliases)
 
         for path, plan in plans.items():
             field = field_by_path.get(path)
@@ -963,38 +1043,8 @@ class CloakEngine:
         return plans
 
     @staticmethod
-    def _validate_mints(
-        vault: VaultEngine,
-        fields: Sequence[_FieldProtection],
-        plans: Mapping[PipelinePath, _TextAnalysis],
-        identity_scope: str | None,
-    ) -> None:
-        prepare = vault._canonicalizer.prepare
-        for item in fields:
-            prepare(
-                item.entity,
-                item.value,
-                measure=item.measure,
-                date_format=item.date_format,
-                identity_scope=identity_scope,
-            )
-        field_paths: AbstractSet[PipelinePath] = {item.path for item in fields}
-        for path, plan in plans.items():
-            if path in field_paths:
-                continue
-            for span in plan.spans:
-                if span.entity_type == "DATE" and span.value in plan.historical_dates:
-                    continue
-                value = span.value.encode("ascii") if plan.numeric else span.value
-                prepare(
-                    validate_entity_type(span.entity_type),
-                    value,
-                    measure=span.measure,
-                    identity_scope=identity_scope,
-                )
-
     def _mint_value(
-        self,
+        minter: Pseudonymiser,
         entity: Entity,
         value: str | int | bytes,
         *,
@@ -1002,7 +1052,7 @@ class CloakEngine:
         date_format: str | None = None,
         identity_scope: str | None = None,
     ) -> str:
-        placeholder = self._pseudonymiser.mint_or_reuse(
+        placeholder = minter.mint_or_reuse(
             entity,
             value,
             measure=measure,
@@ -1024,8 +1074,13 @@ class CloakEngine:
         entities: list[CloakedEntity],
         plans: Mapping[PipelinePath, _TextAnalysis],
         identity_scope: str | None,
+        minter: Pseudonymiser,
+        allocation: _CloakAllocation | None,
+        allow_media: bool,
     ) -> object:
         if type(node) is dict:
+            if allow_media and is_supported_media(node):
+                return node
             result: dict[str, object] = {}
             if any(type(key) is not str for key in node):
                 raise PrivacyPipelineError() from None
@@ -1038,6 +1093,8 @@ class CloakEngine:
                         plans[(*orig_path, DICT_KEY_SENTINEL, key)],
                         entities=entities,
                         identity_scope=identity_scope,
+                        minter=minter,
+                        allocation=allocation,
                     )
                     if new_key_verified:
                         out_spans[(*out_path, DICT_KEY_SENTINEL, out_key)] = tuple(new_key_verified)
@@ -1054,7 +1111,10 @@ class CloakEngine:
                     out_path=(*out_path, out_key),
                     entities=entities,
                     plans=plans,
+                    allow_media=allow_media,
                     identity_scope=identity_scope,
+                    minter=minter,
+                    allocation=allocation,
                 )
             return result
 
@@ -1070,7 +1130,10 @@ class CloakEngine:
                     out_path=(*out_path, index),
                     entities=entities,
                     plans=plans,
+                    allow_media=allow_media,
                     identity_scope=identity_scope,
+                    minter=minter,
+                    allocation=allocation,
                 )
                 for index, item in enumerate(node)
             ]
@@ -1088,6 +1151,8 @@ class CloakEngine:
             plan,
             entities=entities,
             identity_scope=identity_scope,
+            minter=minter,
+            allocation=allocation,
         )
         if new_verified:
             out_spans[out_path] = tuple(new_verified)
@@ -1152,6 +1217,8 @@ class CloakEngine:
         *,
         entities: list[CloakedEntity],
         identity_scope: str | None,
+        minter: Pseudonymiser,
+        allocation: _CloakAllocation | None,
     ) -> tuple[str, list[tuple[int, int]]]:
         text, validated_verified, selected, numeric = (
             plan.text,
@@ -1167,12 +1234,11 @@ class CloakEngine:
             value = item.value.encode("ascii") if numeric else item.value
             historical_date = plan.historical_dates.get(item.value) if entity == "DATE" else None
             if historical_date is not None:
-                vault = self._pseudonymiser
-                if not isinstance(vault, VaultEngine):
+                if allocation is None:
                     raise PrivacyPipelineError() from None
                 generation_id, canonical_date = historical_date
                 placeholder = validate_placeholder(
-                    vault._mint_historical_date(
+                    allocation._mint_historical_date(
                         item.value,
                         canonical_date,
                         identity_scope=identity_scope,
@@ -1182,7 +1248,7 @@ class CloakEngine:
                 )
             else:
                 placeholder = self._mint_value(
-                    entity, value, measure=item.measure, identity_scope=identity_scope
+                    minter, entity, value, measure=item.measure, identity_scope=identity_scope
                 )
             entities.append(
                 CloakedEntity(

@@ -33,7 +33,7 @@ def text_with_handles(draw: Any) -> tuple[str, list[str]]:
     handles = draw(st.lists(handle_token(), min_size=0, max_size=5))
     parts = draw(
         st.lists(
-            st.text(alphabet=st.characters(blacklist_categories=("Cs",)), min_size=0, max_size=20),
+            st.text(alphabet=st.characters(exclude_categories=["Cs"]), min_size=0, max_size=20),
             min_size=len(handles) + 1,
             max_size=len(handles) + 1,
         )

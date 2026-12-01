@@ -1,0 +1,11 @@
+default:
+  host_wait_seconds: 30
+  approval_ttl_seconds: 300
+  downstream_timeout_seconds: 60
+
+# Host entries inherit omitted settings from default.
+hosts:
+  claude-desktop:
+    host_wait_seconds: 20
+  cursor:
+    host_wait_seconds: 25

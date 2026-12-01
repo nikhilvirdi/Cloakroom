@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from base64 import b64decode, b64encode
+from binascii import Error as Base64Error
 from collections.abc import Callable
 from dataclasses import dataclass
 from html import unescape
@@ -37,6 +39,14 @@ _URL_IGNORED: Final = str.maketrans("", "", "\t\r\n")
 _CHARSETS: Final = frozenset({"charset=utf-8", "charset=utf8", "charset=ascii", "charset=us-ascii"})
 _MAX_DATA_URI_HEADER: Final[int] = 256
 _MAX_INLINE_DATA_BYTES: Final[int] = 16_384
+_MAX_MEDIA_BYTES = 262_144
+_MEDIA_SIGNATURES = {
+    ("image", "image/png"): (b"\x89PNG\r\n\x1a\n",),
+    ("image", "image/jpeg"): (b"\xff\xd8\xff",),
+    ("image", "image/gif"): (b"GIF87a", b"GIF89a"),
+    ("audio", "audio/mpeg"): (b"ID3",),
+    ("audio", "audio/ogg"): (b"OggS",),
+}
 _UNSAFE_BLOCK_TYPES: Final[frozenset[str]] = frozenset(
     {
         "image",
@@ -245,6 +255,29 @@ def _has_unsafe_mime_value(mime_value: object) -> bool:
     return _normalize_mime_type(mime_value) not in _SAFE_TEXT_MIME_TYPES
 
 
+def is_supported_media(value: object) -> bool:
+    """Recognize an explicitly enabled, bounded MCP media block."""
+    if type(value) is not dict or value.keys() != {"type", "mimeType", "data"}:
+        return False
+    kind, mime, encoded = value["type"], value["mimeType"], value["data"]
+    if not all(type(item) is str for item in (kind, mime, encoded)) or not 0 < len(encoded) <= 4 * (
+        (_MAX_MEDIA_BYTES + 2) // 3
+    ):
+        return False
+    signatures = _MEDIA_SIGNATURES.get((kind, mime))
+    if signatures is None:
+        return False
+    try:
+        body = b64decode(encoded, validate=True)
+    except (Base64Error, ValueError):
+        return False
+    return (
+        len(body) <= _MAX_MEDIA_BYTES
+        and body.startswith(signatures)
+        and b64encode(body).decode("ascii") == encoded
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class ContentFilterResult:
     """Filtered lossless tree paired with replaced unsafe block count."""
@@ -257,8 +290,13 @@ class _FilterSession:
     """Per-invocation bounded traversal state for one ``ContentFilter.filter`` pass."""
 
     def __init__(
-        self, consume_node: Callable[[], None], consume_chars: Callable[[int], None]
+        self,
+        consume_node: Callable[[], None],
+        consume_chars: Callable[[int], None],
+        *,
+        allow_media: bool,
     ) -> None:
+        self._allow_media = allow_media
         self._consume_node = consume_node
         self._consume_chars = consume_chars
         self.active: set[int] = set()
@@ -374,6 +412,9 @@ class _FilterSession:
 
         if type(node) is ImageContent or type(node) is AudioContent:
             self._reject_nested_raw_binary(node.data, depth=depth + 1)
+            media = {"type": node.type, "mimeType": node.mime_type, "data": node.data}
+            if self._allow_media and is_supported_media(media):
+                return media
             return self.withhold_or_replace(is_root=is_root)
         if type(node) is BlobResourceContents:
             self._reject_nested_raw_binary(node.blob, depth=depth + 1)
@@ -451,6 +492,8 @@ class _FilterSession:
                 if _is_unsafe_block_type(block_type):
                     for field_val in validated.values():
                         self._reject_nested_raw_binary(field_val, depth=depth + 1)
+                    if self._allow_media and is_supported_media(validated):
+                        return validated
                     return self.withhold_or_replace(is_root=is_root)
                 if block_type == "resource":
                     return self._filter_resource_dict(validated, depth=depth, is_root=is_root)
@@ -546,11 +589,12 @@ class ContentFilter:
         *,
         consume_node: Callable[[], None] = lambda: None,
         consume_chars: Callable[[int], None] = lambda _count: None,
+        allow_media: bool = False,
     ) -> ContentFilterResult:
         """
         Validate ``payload``, replacing nested media/binary blocks and
         failing closed on errors.
         """
-        session = _FilterSession(consume_node, consume_chars)
+        session = _FilterSession(consume_node, consume_chars, allow_media=allow_media is True)
         filtered = session.filter_node(payload, depth=0, is_root=True)
         return ContentFilterResult(payload=filtered, replaced_blocks=session.replaced_blocks)

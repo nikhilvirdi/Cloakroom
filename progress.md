@@ -1,7 +1,7 @@
 # Cloakroom Project Progress
 
 **Current Branch:** `integration`  
-**Last Snapshot:** C-00 hexagonal ports and dependency lock completed  
+**Last Snapshot:** C-01 branch integration and verification in progress
 **Baseline Commit:** `415e167` on `main`
 
 ---
@@ -12,7 +12,17 @@
 
 The hexagonal port interfaces, v2.1 DTOs, zero-torch dependency lock, import-linter boundaries, and developer status files have been established on the `integration` branch.
 
-**Remaining Work:** Stage 1+ parallel development by Dev A and Dev B can now proceed.
+**Remaining Work:** Gate 1 prerequisites require completion and verification before Stage 2.
+
+## Gate 1 Integration Status
+
+**Status:** NOT VERIFIED
+
+A-01, B-01, and B-02 are merged locally on `integration`. A-02 remains incomplete. Its branch adds an internal planning file to Git history, and its envelope rotation, backup, purge, session handle, and hydration code has not passed independent verification. Keep the gate closed until A-02 is corrected and merged without adding planning material to the repository.
+
+The merged ledger and documents tests pass. The ledger still lacks the typed reservation, approval-consumption, and dispatch authorization operations required by the shared port. Import-linter still reports the existing cloak and vault boundary violations. The Gate 1 cross-port test currently covers documents output, cloaking, and signed WAL storage only.
+
+The full regression suite passes with 555 tests and 4 platform-specific symlink skips. The post-format focused suite passes with 183 tests and 2 symlink skips. Ruff lint and formatting, strict mypy, lock validation, wheel and source distribution builds, and clean hash-locked wheel installation pass. Import-linter keeps ports purity and reports 2 broken architecture contracts.
 
 ---
 

@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
-from contextlib import closing
+import stat
+from contextlib import closing, suppress
 from pathlib import Path
 
 # SQLite pragmas for append-only durability (mirror vault conventions)
 _PRAGMAS = (
     "PRAGMA journal_mode=WAL;",
     "PRAGMA synchronous=FULL;",
+    "PRAGMA trusted_schema=OFF;",
     "PRAGMA foreign_keys=ON;",
+    "PRAGMA recursive_triggers=ON;",
     "PRAGMA busy_timeout=1000;",
 )
 
@@ -38,7 +42,8 @@ CREATE TABLE IF NOT EXISTS wal_entries (
     pre_snapshot_ref TEXT,
     pre_checksum TEXT,
     post_checksum TEXT,
-    status TEXT NOT NULL CHECK (status IN ('AWAITING_APPROVAL', 'DISPATCHED', 'COMMITTED', 'UNCERTAIN', 'FAILED', 'COMPENSATED', 'COMPENSATION_CONFLICT', 'COMPENSATION_FAILED', 'DENIED')),
+    execution_json TEXT,
+    status TEXT NOT NULL CHECK (status IN ('RESERVED', 'APPROVED', 'AWAITING_APPROVAL', 'DISPATCHED', 'COMMITTED', 'UNCERTAIN', 'FAILED', 'COMPENSATED', 'COMPENSATION_CONFLICT', 'COMPENSATION_FAILED', 'DENIED')),
     prev_hash TEXT NOT NULL CHECK (length(prev_hash) = 64),
     entry_hash TEXT NOT NULL CHECK (length(entry_hash) = 64),
     entry_signature BLOB NOT NULL CHECK (length(entry_signature) > 0),
@@ -109,11 +114,21 @@ BEGIN
 END
 """
 
+# SQLite REPLACE can skip DELETE triggers in external connections.
+_REJECT_REPLACE_TRIGGER = """
+CREATE TRIGGER IF NOT EXISTS reject_wal_entries_replace
+BEFORE INSERT ON wal_entries
+WHEN EXISTS (SELECT 1 FROM wal_entries WHERE seq_no = NEW.seq_no OR entry_id = NEW.entry_id)
+BEGIN
+    SELECT RAISE(ABORT, 'WAL entries are append-only: REPLACE forbidden');
+END
+"""
+
 # Index for in-flight retry lookups
 _INFLIGHT_INDEX = """
 CREATE INDEX IF NOT EXISTS idx_inflight_retry
 ON wal_entries(session_id, jsonrpc_req_id, reversibility_class, status)
-WHERE status IN ('AWAITING_APPROVAL', 'DISPATCHED')
+WHERE status IN ('RESERVED', 'AWAITING_APPROVAL', 'APPROVED', 'DISPATCHED', 'UNCERTAIN')
 """
 
 # Index for post-commit duplicate lookups
@@ -131,39 +146,53 @@ ON approvals(entry_id, expires_at)
 
 
 def initialize_ledger_db(db_path: Path) -> None:
-    """Initialize ledger database with schema and triggers.
-
-    Args:
-        db_path: Path to ledger.db file
-
-    Raises:
-        LedgerError: If schema initialization fails
-    """
-    with closing(sqlite3.connect(db_path)) as conn:
-        # Apply pragmas
-        for pragma in _PRAGMAS:
-            conn.execute(pragma)
-
-        # Create tables
-        conn.execute(_WAL_ENTRIES_TABLE)
-        conn.execute(_TRANSACTIONS_TABLE)
-        conn.execute(_APPROVALS_TABLE)
-        conn.execute(_TRUSTED_CONTACTS_TABLE)
-        conn.execute(_CHECKPOINTS_TABLE)
-
-        # Create triggers
-        conn.execute(_REJECT_UPDATE_TRIGGER)
-        conn.execute(_REJECT_DELETE_TRIGGER)
-
-        # Create indexes
-        conn.execute(_INFLIGHT_INDEX)
-        conn.execute(_DUPLICATE_INDEX)
-        conn.execute(_APPROVAL_INDEX)
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_request_entry ON wal_entries(request_entry_id, seq_no)"
-        )
-
-        conn.commit()
+    """Create the schema or migrate signed rows without changing their bytes."""
+    with suppress(FileExistsError):
+        os.close(os.open(db_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    with closing(get_connection(db_path)) as conn:
+        if conn.execute("PRAGMA user_version").fetchone()[0] == 1:
+            return
+        conn.execute("PRAGMA foreign_keys = OFF")
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version == 1:
+                return
+            if version != 0:
+                raise sqlite3.DatabaseError("Unsupported ledger schema.")
+            columns = [row[1] for row in conn.execute("PRAGMA table_info(wal_entries)")]
+            if columns:
+                # Column names come from the schema, and must be SQLite identifiers.
+                if any(not name.isascii() or not name.isidentifier() for name in columns):
+                    raise sqlite3.DatabaseError("Invalid ledger schema.")
+                names = ", ".join(f'"{name}"' for name in columns)
+                conn.execute(_WAL_ENTRIES_TABLE.replace("wal_entries (", "wal_entries_next (", 1))
+                conn.execute(
+                    f"INSERT INTO wal_entries_next ({names}) SELECT {names} FROM wal_entries"
+                )
+                conn.execute("DROP TABLE wal_entries")
+                conn.execute("ALTER TABLE wal_entries_next RENAME TO wal_entries")
+            else:
+                conn.execute(_WAL_ENTRIES_TABLE)
+            for statement in (
+                _TRANSACTIONS_TABLE,
+                _APPROVALS_TABLE,
+                _TRUSTED_CONTACTS_TABLE,
+                _CHECKPOINTS_TABLE,
+                _REJECT_UPDATE_TRIGGER,
+                _REJECT_DELETE_TRIGGER,
+                _REJECT_REPLACE_TRIGGER,
+                _INFLIGHT_INDEX,
+                _DUPLICATE_INDEX,
+                _APPROVAL_INDEX,
+            ):
+                conn.execute(statement)
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_request_entry ON wal_entries(request_entry_id, seq_no)"
+            )
+            if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                raise sqlite3.IntegrityError("Invalid ledger references.")
+            conn.execute("PRAGMA user_version = 1")
 
 
 def get_connection(db_path: Path) -> sqlite3.Connection:
@@ -175,7 +204,10 @@ def get_connection(db_path: Path) -> sqlite3.Connection:
     Returns:
         SQLite connection with pragmas applied
     """
-    conn = sqlite3.connect(db_path, timeout=1.0)
+    info = db_path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise sqlite3.DatabaseError("Invalid ledger file.")
+    conn = sqlite3.connect(db_path.absolute().as_uri() + "?mode=rw", timeout=1.0, uri=True)
     conn.row_factory = sqlite3.Row
     try:
         for pragma in _PRAGMAS:

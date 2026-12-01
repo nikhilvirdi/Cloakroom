@@ -1,7 +1,8 @@
 """Validated schemas for settings and the documented YAML files."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from types import MappingProxyType
 from typing import Annotated, Final, Literal, Self
 
 from pydantic import (
@@ -9,17 +10,21 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    StrictInt,
     StrictStr,
     StringConstraints,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from cloakroom._privacy.identity import normalize_entity
+from cloakroom.configuration.paths import RuntimePaths
 from cloakroom.contracts import EffectClass
 from cloakroom.errors import PrivacyPipelineError, VaultError
 from cloakroom.observability import LogLevel
-from cloakroom.vault.identity import normalize_entity
+from cloakroom.ports.types import Entity as Entity
 
 
 def _require_non_blank(value: object) -> object:
@@ -30,20 +35,6 @@ def _require_non_blank(value: object) -> object:
 
 NonBlank = Annotated[str, StringConstraints(strict=True), BeforeValidator(_require_non_blank)]
 Setting = Literal["mask", "pass"]
-Entity = Literal[
-    "PERSON",
-    "ORG",
-    "EMAIL",
-    "PHONE",
-    "ACCT",
-    "GOVID",
-    "MED_ID",
-    "ADDR",
-    "SECRET",
-    "AMOUNT",
-    "DATE",
-    "QUANTITY",
-]
 
 
 class _YamlModel(BaseModel):
@@ -63,9 +54,36 @@ class LoggingSettings(BaseSettings):
 class TimeoutProfile(_YamlModel):
     """Host approval wait and downstream timeout profile."""
 
-    host_wait_seconds: int = Field(default=30, ge=1, le=300)
-    approval_ttl_seconds: int = Field(default=300, ge=30, le=3600)
-    downstream_timeout_seconds: int = Field(default=60, ge=5, le=600)
+    host_wait_seconds: StrictInt = Field(default=30, ge=1, le=300)
+    approval_ttl_seconds: StrictInt = Field(default=300, ge=30, le=3600)
+    downstream_timeout_seconds: StrictInt = Field(default=60, ge=5, le=600)
+
+    @model_validator(mode="after")
+    def _check_deadlines(self) -> Self:
+        if self.host_wait_seconds >= self.approval_ttl_seconds:
+            raise ValueError("Host wait must leave time for pending approval.")
+        if self.downstream_timeout_seconds > self.approval_ttl_seconds:
+            raise ValueError("Downstream timeout must fit within the profile's approval TTL.")
+        return self
+
+
+class TimeoutProfiles(_YamlModel):
+    """Local defaults and overrides keyed by configured host profile name."""
+
+    default: TimeoutProfile = Field(default_factory=TimeoutProfile)
+    hosts: dict[NonBlank, TimeoutProfile] = Field(default_factory=dict, repr=False, exclude=True)
+
+    @field_validator("hosts", mode="before")
+    @classmethod
+    def _apply_defaults(cls, value: object, info: ValidationInfo) -> object:
+        default = info.data.get("default")
+        if type(default) is not TimeoutProfile or type(value) is not dict:
+            return value
+        defaults = default.model_dump()
+        return {
+            name: defaults | overrides if type(overrides) is dict else overrides
+            for name, overrides in value.items()
+        }
 
 
 class Settings(LoggingSettings):
@@ -103,7 +121,7 @@ class Detector(_YamlModel):
     @field_validator("pattern")
     @classmethod
     def _validate_pattern(cls, value: str) -> str:
-        from cloakroom.cloak.custom_regex import BoundedRegex
+        from cloakroom._privacy.custom_regex import BoundedRegex
 
         try:
             BoundedRegex(value)
@@ -193,3 +211,20 @@ class Configuration(BaseModel):
     privacy_policy: PrivacyPolicy = Field(default_factory=PrivacyPolicy)
     gazetteer: Gazetteer = Field(default_factory=Gazetteer, repr=False, exclude=True)
     timeout_profile: TimeoutProfile = Field(default_factory=TimeoutProfile)
+    host_timeout_profiles: Mapping[str, TimeoutProfile] = Field(
+        default_factory=dict, validate_default=True, repr=False, exclude=True
+    )
+    runtime_paths: RuntimePaths = Field(default_factory=RuntimePaths, repr=False, exclude=True)
+
+    @field_validator("host_timeout_profiles")
+    @classmethod
+    def _freeze_host_profiles(
+        cls, value: Mapping[str, TimeoutProfile]
+    ) -> Mapping[str, TimeoutProfile]:
+        return MappingProxyType(dict(value))
+
+    def timeout_for_host(self, name: str | None = None) -> TimeoutProfile:
+        """Select a configured host profile, falling back to the local default."""
+        if name is None:
+            return self.timeout_profile
+        return self.host_timeout_profiles.get(name, self.timeout_profile)

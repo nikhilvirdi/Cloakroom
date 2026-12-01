@@ -4,104 +4,74 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import sys
 from base64 import b64decode, b64encode
 from collections.abc import Mapping
-from pathlib import Path
-from typing import Any
+from importlib import import_module
+from threading import Lock
+from typing import Any, Protocol, cast
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
 )
 
-from cloakroom.configuration.paths import RuntimePaths
 from cloakroom.errors import LedgerError
 
 # Distinct keychain service name from Vault MK
 _LEDGER_KEYCHAIN_SERVICE = "cloakroom.ledger.signing_key"
 _LEDGER_KEYCHAIN_USERNAME = "default"
 
-# Fallback file for headless/CI environments (mirror vault _keychain.py patterns)
-_FALLBACK_KEY_FILE = ".cloak_ledger_signing_key"
+
+class _Keychain(Protocol):
+    def get_password(self, service: str, username: str) -> str | None: ...
+    def set_password(self, service: str, username: str, password: str) -> None: ...
 
 
-def _get_keychain_backend() -> Any:
-    """Get platform keychain backend (mirror vault/_keychain.py pattern)."""
-    try:
-        import keyring
-
-        return keyring
-    except ImportError:
-        return None
-
-
-def _get_fallback_key_path() -> Path:
-    """Get fallback key file path in ~/.cloak/."""
-    return RuntimePaths().root / _FALLBACK_KEY_FILE
-
-
-def _load_or_create_signing_key() -> Ed25519PrivateKey:
-    """Load existing signing key from keychain or fallback, or create new one.
-
-    Returns:
-        Ed25519 private key for ledger signing
-
-    Raises:
-        LedgerError: If keychain access fails critically
-    """
-    keychain = _get_keychain_backend()
-
-    # Try keychain first
-    if keychain is not None:
-        try:
-            stored = keychain.get_password(_LEDGER_KEYCHAIN_SERVICE, _LEDGER_KEYCHAIN_USERNAME)
-            if stored is not None:
-                key_bytes = b64decode(stored)
-                return Ed25519PrivateKey.from_private_bytes(key_bytes)
-        except Exception:
-            pass  # Fall through to fallback
-
-    # Try fallback file
-    fallback_path = _get_fallback_key_path()
-    if fallback_path.exists():
-        try:
-            key_bytes = b64decode(fallback_path.read_text().strip())
-            return Ed25519PrivateKey.from_private_bytes(key_bytes)
-        except Exception as e:
-            raise LedgerError() from e
-
-    # Generate new key
-    private_key = Ed25519PrivateKey.generate()
-    key_b64 = b64encode(private_key.private_bytes_raw()).decode("ascii")
-
-    # Store in keychain if available
-    if keychain is not None:
-        try:
-            keychain.set_password(_LEDGER_KEYCHAIN_SERVICE, _LEDGER_KEYCHAIN_USERNAME, key_b64)
-            return private_key
-        except Exception:
-            pass  # Fall through to fallback file
-
-    # Store in fallback file
-    try:
-        fallback_path.parent.mkdir(parents=True, exist_ok=True)
-        fallback_path.write_text(key_b64)
-        fallback_path.chmod(0o600)
-    except Exception as e:
-        raise LedgerError() from e
-
-    return private_key
+def _get_keychain_backend() -> _Keychain:
+    if any(name.upper().startswith("KEYRING_PROPERTY_") for name in os.environ):
+        raise LedgerError() from None
+    match sys.platform:
+        case "win32":
+            module, name = "keyring.backends.Windows", "WinVaultKeyring"
+        case "darwin":
+            if os.environ.get("KEYCHAIN_PATH"):
+                raise LedgerError() from None
+            module, name = "keyring.backends.macOS", "Keyring"
+        case "linux":
+            module, name = "keyring.backends.SecretService", "Keyring"
+        case _:
+            raise LedgerError() from None
+    return cast(_Keychain, getattr(import_module(module), name)())
 
 
-# Module-level key instance (lazy-loaded)
 _SIGNING_KEY: Ed25519PrivateKey | None = None
+_KEY_LOCK = Lock()
 
 
-def _get_signing_key() -> Ed25519PrivateKey:
-    """Get or initialize the signing key."""
+def _get_signing_key(*, create: bool) -> Ed25519PrivateKey:
     global _SIGNING_KEY
-    if _SIGNING_KEY is None:
-        _SIGNING_KEY = _load_or_create_signing_key()
-    return _SIGNING_KEY
+    with _KEY_LOCK:
+        if _SIGNING_KEY is not None:
+            return _SIGNING_KEY
+        try:
+            keychain = _get_keychain_backend()
+            stored = keychain.get_password(_LEDGER_KEYCHAIN_SERVICE, _LEDGER_KEYCHAIN_USERNAME)
+            if stored is None and create:
+                candidate = Ed25519PrivateKey.generate()
+                encoded = b64encode(candidate.private_bytes_raw()).decode("ascii")
+                keychain.set_password(_LEDGER_KEYCHAIN_SERVICE, _LEDGER_KEYCHAIN_USERNAME, encoded)
+                stored = keychain.get_password(_LEDGER_KEYCHAIN_SERVICE, _LEDGER_KEYCHAIN_USERNAME)
+                if stored != encoded:
+                    raise LedgerError() from None
+            if stored is not None:
+                _SIGNING_KEY = Ed25519PrivateKey.from_private_bytes(
+                    b64decode(stored, validate=True)
+                )
+                return _SIGNING_KEY
+        except Exception:
+            pass
+        raise LedgerError() from None
 
 
 def compute_entry_hash(entry: Mapping[str, object]) -> str:
@@ -110,21 +80,23 @@ def compute_entry_hash(entry: Mapping[str, object]) -> str:
         name: value
         for name, value in entry.items()
         if name not in {"entry_hash", "entry_signature"}
+        and not (name == "execution_json" and value is None)
     }
     canonical = json.dumps(fields, allow_nan=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def sign_entry(entry_hash: str) -> bytes:
+def sign_entry(entry_hash: str, *, create_key: bool = True) -> bytes:
     """Sign an entry hash with the ledger signing key.
 
     Args:
         entry_hash: Hex-encoded SHA-256 hash of entry
+        create_key: Whether an empty ledger can enroll a signing key
 
     Returns:
         Ed25519 signature bytes
     """
-    key = _get_signing_key()
+    key = _get_signing_key(create=create_key)
     return key.sign(entry_hash.encode("utf-8"))
 
 
@@ -139,7 +111,7 @@ def verify_signature(entry_hash: str, signature: bytes) -> bool:
         True if signature is valid, False otherwise
     """
     try:
-        key = _get_signing_key()
+        key = _get_signing_key(create=False)
         public_key = key.public_key()
         public_key.verify(signature, entry_hash.encode("utf-8"))
         return True

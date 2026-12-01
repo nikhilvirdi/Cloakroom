@@ -18,6 +18,7 @@ class ConfigFile(StrEnum):
     SERVERS = "servers.yaml"
     PRIVACY_POLICY = "privacy_policy.yaml"
     GAZETTEER = "gazetteer.yaml"
+    TIMEOUTS = "timeouts.yaml"
 
 
 class ConfigProblem(StrEnum):
@@ -25,6 +26,7 @@ class ConfigProblem(StrEnum):
 
     SETTINGS = "Set CLOAKROOM_CONFIG_DIR to a path and CLOAKROOM_LOG_LEVEL to a valid level."
     DIRECTORY = "The configuration directory could not be resolved."
+    RUNTIME_PATH = "The local runtime directory could not be determined."
     MISSING = "Required configuration file is missing."
     UNREADABLE = "Configuration file could not be read as UTF-8."
     YAML = "Use valid YAML with unique keys and standard tags."
@@ -104,3 +106,10 @@ class ErrorCode(StrEnum):
     PROTOCOL_CAPABILITY_BLOCKED = "PROTOCOL_CAPABILITY_BLOCKED"
     CLOAKED_ERROR = "CLOAKED_ERROR"
     NO_RECORDED_RESPONSE = "NO_RECORDED_RESPONSE"
+
+
+class UnknownHandleError(VaultError):
+    """A handle was not issued to this session or cannot be used."""
+
+    code = ErrorCode.UNKNOWN_HANDLE
+    message = "Unknown handle."

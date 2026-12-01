@@ -32,6 +32,7 @@ class RegistryPort(Protocol):
 
         Tier 1 (structural): Immediate quarantine on schema/binding hash change
         Tier 2 (semantic): Flag high-severity description mutations
+        Hash the canonical JSON projection from ToolBinding.as_pin_record().
 
         Args:
             server_id: MCP server identifier

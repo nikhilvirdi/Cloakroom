@@ -89,6 +89,19 @@ def test_mandatory_candidates_survive_passthrough_overlap_and_detector_injection
     assert restored.restored_arguments == b'{"note":"cost alice@example.test and LOCAL-3419"}'
 
 
+def test_nested_markdown_cannot_reveal_historical_measurement(vault: VaultEngine) -> None:
+    vault.mint_or_reuse("QUANTITY", "15.00 kg")
+    engine = CloakEngine(privacy_policy=PrivacyPolicy(), pseudonymiser=vault)
+
+    result = engine.publish({"note": "Recorded **15.0 *kg*** yesterday"})
+
+    assert isinstance(result, CheckedJson)
+    published = json.loads(result.as_json())["note"]
+    assert "15.0" not in published
+    assert "kg" not in published
+    assert "[QUANTITY_" in published
+
+
 def test_masked_overlap_cannot_downgrade_an_identifier(vault: VaultEngine) -> None:
     policy = PrivacyPolicy(
         tiers=Tiers(contextual="mask"),
@@ -704,6 +717,23 @@ def test_inline_decoded_data_limits(
     assert isinstance(result, expected)
     if isinstance(result, CheckedJson):
         assert json.loads(result.as_json()) == payload
+
+
+@pytest.mark.parametrize("in_key", (False, True))
+def test_inline_data_size_is_checked_after_masking(
+    vault: VaultEngine, monkeypatch: pytest.MonkeyPatch, in_key: bool
+) -> None:
+    from cloakroom.cloak import content_filter
+
+    monkeypatch.setattr(content_filter, "_MAX_INLINE_DATA_BYTES", 64)
+    email = "a@b.co"
+    body = "x" * (63 - len(email) - 1) + "," + email
+    text = f"<data:text/plain,{body}>"
+    content_filter.validate_inline_data(text, lambda _: None)
+    payload = {text: "fixture"} if in_key else {"note": text}
+    engine = CloakEngine(privacy_policy=PrivacyPolicy(), pseudonymiser=vault)
+
+    assert isinstance(engine.publish(payload), Withheld)
 
 
 @pytest.mark.parametrize("keys", list(permutations(("lower", "higher", "context"))))

@@ -22,6 +22,11 @@ type = independence
 modules =
     cloakroom.vault
     cloakroom.cloak
+    cloakroom.ledger
+    cloakroom.gateway
+    cloakroom.policy
+    cloakroom.discovery
+    cloakroom.controlroom
 
 [importlinter:contract:sole-decrypt-hydrator]
 name = Only cloakroom.vault.hydrator may import vault decryption
@@ -29,6 +34,11 @@ type = forbidden
 source_modules =
     cloakroom.cloak
     cloakroom.cli
+    cloakroom.ledger
+    cloakroom.gateway
+    cloakroom.policy
+    cloakroom.discovery
+    cloakroom.controlroom
 forbidden_modules =
     cloakroom.vault.storage
     cloakroom.vault.engine

@@ -1,106 +1,163 @@
-"""Ledger port protocol for append-only WAL with signing and recovery."""
+"""Typed operations for the durable, append-only execution ledger."""
 
 from __future__ import annotations
 
-from typing import Any, Protocol
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Literal, Protocol
 
+from cloakroom.errors import LedgerError
+from cloakroom.ports.execution import (
+    ApprovalChallenge,
+    ApprovalDecision,
+    DispatchAuthorization,
+    DispatchRequest,
+    PreparedCall,
+    SnapshotAuthorization,
+    ToolRequest,
+    _valid_text,
+)
+from cloakroom.ports.payload import CheckedJson, is_sha256
 from cloakroom.ports.types import WalEntry, WalStatus
 
 
+class ReservationStatus(StrEnum):
+    RESERVED = "RESERVED"
+    EXISTING = "EXISTING"
+    DUPLICATE = "DUPLICATE"
+
+
+@dataclass(frozen=True, slots=True)
+class ReservationResult:
+    """New dispatch candidate, existing request receipt, or semantic duplicate."""
+
+    status: ReservationStatus
+    entry_id: str
+
+    def __post_init__(self) -> None:
+        if type(self.status) is not ReservationStatus or not _valid_text(self.entry_id):
+            raise LedgerError() from None
+
+
+@dataclass(frozen=True, slots=True)
+class DispatchOutcome:
+    """Outcome of a durable dispatch or an uncertain-result reconciliation."""
+
+    entry_id: str
+    status: Literal[WalStatus.COMMITTED, WalStatus.FAILED, WalStatus.UNCERTAIN]
+    post_checksum: str | None = None
+
+    def __post_init__(self) -> None:
+        if (
+            not _valid_text(self.entry_id)
+            or type(self.status) is not WalStatus
+            or self.status not in (WalStatus.COMMITTED, WalStatus.FAILED, WalStatus.UNCERTAIN)
+            or (
+                self.post_checksum is not None
+                and (self.status is not WalStatus.COMMITTED or not is_sha256(self.post_checksum))
+            )
+        ):
+            raise LedgerError() from None
+
+
 class LedgerPort(Protocol):
-    """Port for append-only signed ledger with crash recovery."""
+    """Durable operations with atomic checks and append-only state transitions.
 
-    def check_inflight_retry(self, session_id: str, jsonrpc_req_id: str) -> WalEntry | None:
-        """Check for in-flight retry by JSON-RPC request ID.
+    Read trusted UTC within the serialized transition for each deadline check.
+    """
 
-        Only applies to mutating classes R2-R4; R0 always returns None.
+    def reserve_request(self, request: ToolRequest) -> ReservationResult:
+        """Atomically check retries and reserve at most one mutating call.
 
-        Args:
-            session_id: Session identifier
-            jsonrpc_req_id: JSON-RPC request ID
-
-        Returns:
-            Existing WalEntry if found, None otherwise
+        For R2-R4 use the transport and semantic keys. Return the
+        existing receipt for an identical retry and reject conflicting reuse of
+        an active ID. Preserve the ID type when storing transport keys. Return the
+        prior receipt for a committed duplicate unless a fresh validated repeat
+        nonce is supplied. Reserve that nonce in the same transaction. Uncertain
+        outcomes require reconciliation. R0 and R1 receive fresh reservations.
+        Only RESERVED may start execution.
         """
         ...
 
-    def check_post_commit_duplicate(self, semantic_dedup_key: str) -> WalEntry | None:
-        """Check for post-commit duplicate by semantic dedup key.
+    def deny_request(self, entry_id: str) -> WalEntry:
+        """Persist a policy denial from RESERVED without creating an approval."""
+        ...
 
-        Args:
-            semantic_dedup_key: Semantic deduplication key
+    def record_prepared(self, call: PreparedCall) -> WalEntry:
+        """Bind the verified payload and an ALLOW disposition to the reservation."""
+        ...
 
-        Returns:
-            Committed WalEntry if duplicate found, None otherwise
+    def request_approval(self, challenge: ApprovalChallenge) -> WalEntry:
+        """Persist one future-dated challenge for the exact reserved call."""
+        ...
+
+    def resolve_approval(self, decision: ApprovalDecision) -> WalEntry:
+        """Atomically record one matching decision from AWAITING_APPROVAL.
+
+        Require the bound digest and an unexpired challenge. At or after the
+        deadline record DENIED. A mismatched digest grants no authority.
         """
         ...
 
-    def append_transition(self, draft: dict[str, Any]) -> WalEntry:
-        """Append new entry with monotonic seq_no and hash chain.
+    def authorize_snapshot(self, call: PreparedCall) -> SnapshotAuthorization:
+        """Check the exact R2 reservation and any live approval for local capture.
 
-        Args:
-            draft: Entry draft dictionary with required fields
-
-        Returns:
-            Signed WalEntry with seq_no, hash chain, and signature
-
-        Raises:
-            LedgerError: If draft is invalid or durability flush fails
+        Leave approval consumption to durable dispatch authorization.
         """
         ...
 
-    def transition_status(self, entry_id: str, new_status: WalStatus, **fields: Any) -> WalEntry:
-        """Transition entry status with optional field updates.
+    def authorize_dispatch(self, request: DispatchRequest) -> DispatchAuthorization:
+        """Atomically validate the reservation, consume approval, and flush DISPATCHED.
 
-        Args:
-            entry_id: Entry identifier
-            new_status: Target WalStatus
-            **fields: Optional field updates (e.g., cloaked_result_json)
-
-        Returns:
-            Updated WalEntry with new signature
-
-        Raises:
-            LedgerError: If transition is invalid or entry not found
+        Compare the prepared binding and exact reserved request, enforce the
+        recorded policy disposition and matching unexpired approval if required,
+        and require a current, authenticated pre-state receipt for R2. Return authorization only
+        after the durable append. Repeats and invalid transitions cannot return
+        another authorization.
         """
+        ...
+
+    def expire_approvals(self) -> tuple[WalEntry, ...]:
+        """Append DENIED for expired challenges with no consumed dispatch authorization."""
+        ...
+
+    def record_outcome(self, outcome: DispatchOutcome) -> WalEntry:
+        """Append a terminal or uncertain outcome for DISPATCHED.
+
+        A committed R2 call requires a verified post-state checksum.
+        """
+        ...
+
+    def reconcile_uncertain(self, outcome: DispatchOutcome) -> WalEntry:
+        """Resolve UNCERTAIN to COMMITTED or FAILED using trusted reconciliation evidence."""
+        ...
+
+    def record_cloaked_result(self, entry_id: str, result: CheckedJson) -> WalEntry:
+        """Append only a checked cloaked result for an already recorded outcome."""
+        ...
+
+    def record_compensation(
+        self,
+        entry_id: str,
+        status: Literal[
+            WalStatus.COMPENSATED, WalStatus.COMPENSATION_CONFLICT, WalStatus.COMPENSATION_FAILED
+        ],
+    ) -> WalEntry:
+        """Append the verified result of a compensation attempt on a committed entry."""
         ...
 
     def recover_on_startup(self) -> list[WalEntry]:
-        """Recover uncertain states on daemon startup.
-
-        Transitions:
-        - DISPATCHED → UNCERTAIN (never auto-retry)
-        - Expired AWAITING_APPROVAL → DENIED
-
-        Returns:
-            List of recovered entries requiring operator attention
-        """
+        """Mark DISPATCHED as UNCERTAIN and expire approvals without retrying dispatch."""
         ...
 
     def verify_chain(self) -> tuple[bool, str | None]:
-        """Verify complete ledger hash chain and signatures.
-
-        Returns:
-            Tuple of (is_valid, error_message)
-        """
+        """Verify the complete ledger hash chain and signatures."""
         ...
 
     def get_trusted_contacts(self) -> frozenset[str]:
-        """Retrieve user-promoted trusted contact addresses.
-
-        Returns:
-            Frozen set of trusted contact identifiers
-        """
+        """Read user-promoted trusted contacts."""
         ...
 
     def promote_trusted_contact(self, address: str, approver: str) -> None:
-        """Promote contact to trusted status (user action only).
-
-        Args:
-            address: Contact address to promote
-            approver: User identity performing promotion
-
-        Raises:
-            LedgerError: If address is invalid or already trusted
-        """
+        """Promote a trusted contact from the authenticated local user channel."""
         ...

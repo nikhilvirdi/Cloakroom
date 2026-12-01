@@ -11,8 +11,8 @@ import re
 from collections.abc import Callable, Sequence
 from typing import Final, NamedTuple, get_args
 
+from cloakroom._privacy.custom_regex import BoundedRegex, StepBudget
 from cloakroom.cloak._spans import resolve_overlaps
-from cloakroom.cloak.custom_regex import BoundedRegex, StepBudget
 from cloakroom.configuration.models import MAX_CUSTOM_DETECTORS, Entity
 from cloakroom.errors import PrivacyPipelineError
 

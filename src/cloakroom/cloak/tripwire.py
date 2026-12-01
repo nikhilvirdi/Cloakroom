@@ -8,8 +8,18 @@ from decimal import InvalidOperation
 from typing import Final, NamedTuple, Protocol, runtime_checkable
 from unicodedata import category, name
 
+from cloakroom._privacy.canonicalizer import (
+    _DECIMAL,
+    CANONICAL_VERSION,
+    Canonicalizer,
+    _decimal_key,
+    _unframe,
+)
+from cloakroom._privacy.encoding import _MAX_ENTRIES, _MAX_INVENTORY_BYTES
+from cloakroom._privacy.presentation import measurement_projection
 from cloakroom.canonical import _Number, parse_lossless_json
 from cloakroom.cloak._spans import TextSpan
+from cloakroom.cloak.content_filter import is_supported_media, validate_inline_data
 from cloakroom.cloak.detectors import Detector
 from cloakroom.cloak.gazetteer import Gazetteer
 from cloakroom.cloak.policy import (
@@ -20,14 +30,6 @@ from cloakroom.cloak.policy import (
 from cloakroom.configuration.models import Entity, GazetteerAlias
 from cloakroom.contracts import TripwireOutcome
 from cloakroom.errors import PolicyError, PrivacyPipelineError, VaultError
-from cloakroom.vault.canonicalizer import (
-    _DECIMAL,
-    CANONICAL_VERSION,
-    Canonicalizer,
-    _decimal_key,
-    _unframe,
-)
-from cloakroom.vault.presentation import measurement_projection
 
 _DEFAULT_MAX_AGGREGATE_NODES: Final[int] = 100_000
 _DEFAULT_MAX_AGGREGATE_CHARS: Final[int] = 4_194_304
@@ -149,7 +151,7 @@ class PipelineBudget:
             if type(limit) is not int or limit < 1:
                 raise PrivacyPipelineError() from None
 
-        from cloakroom.cloak.custom_regex import StepBudget
+        from cloakroom._privacy.custom_regex import StepBudget
 
         self._nodes_left = max_nodes
         self._chars_left = max_scan_chars
@@ -271,17 +273,17 @@ class PayloadTripwire:
         self._policy_revision_provider = policy_revision_provider
         self._cached = _ProtectionSnapshot(None, None, {}, frozenset(), 1, {})
 
-    def _refresh_vault_cache(self, budget: PipelineBudget) -> _ProtectionSnapshot:
-        vault = self._vault
+    def _refresh_vault_cache(self, plan: ProtectedVault | None) -> _ProtectionSnapshot:
+        vault = plan if plan is not None else self._vault
         if vault is None:
             return self._cached
         try:
             state = vault.current_state()
             cached = self._cached
-            if state == cached.state:
+            if plan is None and state == cached.state:
                 return cached
             gen_id, rev, raw_entries = vault.protected_entries(
-                max_entries=max(0, budget.nodes_left), max_bytes=max(0, budget.chars_left)
+                max_entries=_MAX_ENTRIES, max_bytes=_MAX_INVENTORY_BYTES
             )
             strings: list[tuple[str, str]] = []
             bare: dict[bytes, tuple[Entity, str | None]] = {}
@@ -289,8 +291,6 @@ class PayloadTripwire:
             measure_words = self._alias_measure_words
             dates: dict[str, tuple[bytes, bytes] | None] = {}
             for entity, canonical, raw, version in raw_entries:
-                budget.consume_node()
-                budget.consume_chars(len(canonical) + len(raw))
                 decoded = parse_lossless_json(raw)
                 # Typed measurements must use their complete unit identity, including punctuation.
                 if type(decoded) is str and (
@@ -340,14 +340,18 @@ class PayloadTripwire:
             checked = _ProtectionSnapshot(
                 (gen_id, rev), vault_gaz, bare, frozenset(compounds), measure_words, dates
             )
-            self._cached = checked
+            if plan is None:
+                self._cached = checked
             return checked
         except Exception:
-            self._cached = _ProtectionSnapshot(None, None, {}, frozenset(), 1, {})
+            if plan is None:
+                self._cached = _ProtectionSnapshot(None, None, {}, frozenset(), 1, {})
         raise PrivacyPipelineError() from None
 
-    def vault_scanner(self, budget: PipelineBudget) -> tuple[str | None, _VaultScanner]:
-        snapshot = self._refresh_vault_cache(budget)
+    def vault_scanner(
+        self, budget: PipelineBudget, *, plan: ProtectedVault | None = None
+    ) -> tuple[str | None, _VaultScanner]:
+        snapshot = self._refresh_vault_cache(plan)
         return (
             snapshot.state[0] if snapshot.state is not None else None,
             _VaultScanner(self, snapshot, budget),
@@ -444,6 +448,8 @@ class PayloadTripwire:
         expected_policy_revision: str | None = None,
         expected_vault_generation_id: str | None = None,
         budget: PipelineBudget | None = None,
+        plan: ProtectedVault | None = None,
+        allow_media: bool = False,
     ) -> TripwireOutcome:
         """Verify candidate JSON (including dynamic keys) against Gazetteer, vault, and detectors."""
         if type(candidate_text) is not str:
@@ -459,7 +465,7 @@ class PayloadTripwire:
         gaze = self._gazetteer
         gaze_revision = gaze.revision if gaze is not None else None
         active_budget = budget if budget is not None else PipelineBudget()
-        snapshot = self._refresh_vault_cache(active_budget)
+        snapshot = self._refresh_vault_cache(plan)
         start_gen = snapshot.state[0] if snapshot.state is not None else None
         if expected_vault_generation_id is not None and start_gen != expected_vault_generation_id:
             raise PrivacyPipelineError() from None
@@ -482,6 +488,7 @@ class PayloadTripwire:
             exemptions=exemptions,
             snapshot=snapshot,
             budget=active_budget,
+            allow_media=allow_media,
         )
 
         # Re-verify generation and policy stability after traversal.
@@ -491,9 +498,10 @@ class PayloadTripwire:
             and self._policy_revision_provider() != expected_policy_revision
         ):
             raise PrivacyPipelineError() from None
-        if self._vault is not None:
+        vault = plan if plan is not None else self._vault
+        if vault is not None:
             try:
-                end_state = self._vault.current_state()
+                end_state = vault.current_state()
             except Exception:
                 raise PrivacyPipelineError() from None
             if end_state != snapshot.state:
@@ -511,10 +519,13 @@ class PayloadTripwire:
         exemptions: Mapping[PipelinePath, Sequence[tuple[int, int]]],
         snapshot: _ProtectionSnapshot,
         budget: PipelineBudget,
+        allow_media: bool,
     ) -> bool:
         budget.consume_node()
 
         if type(node) is dict:
+            if allow_media and is_supported_media(node):
+                return False
             for key, value in node.items():
                 if type(key) is not str:
                     raise PrivacyPipelineError() from None
@@ -531,6 +542,7 @@ class PayloadTripwire:
                     exemptions=exemptions,
                     snapshot=snapshot,
                     budget=budget,
+                    allow_media=allow_media,
                 ):
                     return True
             return False
@@ -543,6 +555,7 @@ class PayloadTripwire:
                     exemptions=exemptions,
                     snapshot=snapshot,
                     budget=budget,
+                    allow_media=allow_media,
                 )
                 for index, item in enumerate(node)
             )
@@ -577,6 +590,7 @@ class PayloadTripwire:
         if not text:
             return False
         budget.consume_chars(len(text))
+        validate_inline_data(text, budget.consume_chars)
 
         if self._gazetteer is not None:
             for g_match in self._gazetteer.find_all(

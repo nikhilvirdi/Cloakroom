@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
+from cloakroom.ports.execution import DispatchAuthorization
+from cloakroom.ports.payload import CanonicalPayload
+
 
 class DispatcherPort(Protocol):
     """Port for downstream MCP client pool and tool execution."""
@@ -23,21 +26,16 @@ class DispatcherPort(Protocol):
         ...
 
     async def call_tool(
-        self, server_id: str, tool_name: str, hydrated_args: dict[str, Any], timeout_s: float
+        self,
+        authorization: DispatchAuthorization,
+        hydrated_args: CanonicalPayload,
+        timeout_s: float,
     ) -> dict[str, Any]:
-        """Execute tool call on downstream MCP server.
+        """Execute once at the server and tool pinned in the authorization.
 
-        Args:
-            server_id: MCP server identifier
-            tool_name: Tool name to invoke
-            hydrated_args: Hydrated arguments (original values)
-            timeout_s: Execution timeout in seconds
-
-        Returns:
-            Tool result dictionary
-
-        Raises:
-            DispatcherError: If execution fails or times out
+        Consume the authorization with arguments_for_handoff immediately before
+        sending. Frame those exact argument bytes without float conversion or
+        a JSON decode/re-encode. Never retry an ambiguous mutating dispatch.
         """
         ...
 

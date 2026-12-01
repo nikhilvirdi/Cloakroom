@@ -16,6 +16,7 @@ from cloakroom.configuration.models import (
     PrivacyPolicy,
     Servers,
     Settings,
+    TimeoutProfiles,
 )
 from cloakroom.errors import ConfigFile, ConfigProblem, ConfigurationError
 from cloakroom.observability import LogLevel
@@ -37,9 +38,17 @@ class _UniqueKeyLoader(yaml.SafeLoader):
         return mapping
 
 
-def _load_file(directory: Path, file: ConfigFile, model: type[_Model]) -> _Model:
+def _load_file(
+    directory: Path, file: ConfigFile, model: type[_Model], *, optional: bool = False
+) -> _Model:
+    path = directory / file
     try:
-        path = (directory / file).resolve(strict=True)
+        if optional:
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                return model()
+        path = path.resolve(strict=True)
         if path.parent != directory or not path.is_file():
             raise OSError("Expected a regular file inside the selected directory.")
         contents = path.read_text(encoding="utf-8")
@@ -80,8 +89,9 @@ def load_configuration(
 ) -> Configuration:
     """Load explicit overrides, then environment settings, then secure defaults.
 
-    A specified directory must contain all three named files. With no directory,
-    no YAML, dotenv file or home-directory configuration is read.
+    A specified directory must contain the server, privacy, and gazetteer files.
+    It can also contain timeouts.yaml. With no directory, configuration files
+    are skipped.
     """
     overrides: _Overrides = {}
     if config_dir is not None:
@@ -111,10 +121,14 @@ def _load_selected_configuration(settings: Settings) -> Configuration:
         privacy = _load_file(directory, ConfigFile.PRIVACY_POLICY, PrivacyPolicy)
         if privacy.field_policy.keys() - servers.servers.keys():
             raise ConfigurationError(ConfigProblem.SCHEMA, ConfigFile.PRIVACY_POLICY)
+        gazetteer = _load_file(directory, ConfigFile.GAZETTEER, Gazetteer)
+        timeouts = _load_file(directory, ConfigFile.TIMEOUTS, TimeoutProfiles, optional=True)
         return Configuration(
             settings=settings,
             servers=servers,
             privacy_policy=privacy,
-            gazetteer=_load_file(directory, ConfigFile.GAZETTEER, Gazetteer),
+            gazetteer=gazetteer,
+            timeout_profile=timeouts.default,
+            host_timeout_profiles=timeouts.hosts,
         )
     raise ConfigurationError(ConfigProblem.DIRECTORY) from None

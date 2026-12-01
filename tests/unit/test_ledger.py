@@ -7,6 +7,8 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -17,7 +19,23 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cloakroom.errors import LedgerError
 from cloakroom.ledger import LedgerStore, signing
 from cloakroom.ledger.signing import sign_entry
-from cloakroom.ports.types import WalStatus
+from cloakroom.ports import (
+    ApprovalChallenge,
+    ApprovalDecision,
+    CanonicalPayload,
+    DispatchOutcome,
+    DispatchRequest,
+    PolicyAction,
+    PreparedCall,
+    RequestId,
+    ReservationResult,
+    ReservationStatus,
+    ReversibilityClass,
+    SinkClass,
+    SnapshotReceipt,
+    ToolRequest,
+    WalStatus,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -102,6 +120,29 @@ class TestLedgerSchema:
 
 class TestSigningAndChain:
     """Test signing and chain verification."""
+
+    def test_missing_key_for_existing_ledger_never_reenrolls(
+        self, temp_ledger: LedgerStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        temp_ledger.append_transition(_make_draft())
+        writes: list[str] = []
+
+        class EmptyKeychain:
+            def get_password(self, service: str, username: str) -> str | None:
+                return None
+
+            def set_password(self, service: str, username: str, password: str) -> None:
+                writes.append(service)
+
+        monkeypatch.setattr(signing, "_SIGNING_KEY", None)
+        monkeypatch.setattr(signing, "_get_keychain_backend", EmptyKeychain)
+
+        assert temp_ledger.verify_chain()[0] is False
+        with pytest.raises(LedgerError):
+            temp_ledger.append_transition(_make_draft())
+        assert writes == []
+        with closing(sqlite3.connect(temp_ledger._db_path)) as conn:
+            assert conn.execute("SELECT count(*) FROM wal_entries").fetchone() == (1,)
 
     def test_signature_verification(self) -> None:
         """Entry signatures verify correctly."""
@@ -444,3 +485,212 @@ class TestChainIntegrity:
         is_valid, error = temp_ledger.verify_chain()
         assert is_valid is True
         assert error is None
+
+
+def _typed_request(
+    request_id: RequestId = 9,
+    *,
+    effect: ReversibilityClass = ReversibilityClass.R4,
+    nonce: str | None = None,
+) -> ToolRequest:
+    return ToolRequest(
+        "typed-session",
+        request_id,
+        "typed-tx",
+        "documents",
+        "write_note",
+        "a" * 64,
+        "b" * 64,
+        effect,
+        SinkClass.LOCAL_CLOSED,
+        CanonicalPayload(b'{"amount":12.500000000000000001}'),
+        nonce,
+    )
+
+
+def _typed_challenge(
+    ledger: LedgerStore,
+    request: ToolRequest,
+    deadline: datetime,
+) -> ApprovalChallenge:
+    reserved = ledger.reserve_request(request)
+    assert reserved.status is ReservationStatus.RESERVED
+    call = PreparedCall(
+        reserved.entry_id,
+        request,
+        ("test-generation", 1),
+        request.cloaked_args.sha256,
+        PolicyAction.REQUIRE_APPROVAL,
+    )
+    challenge = ApprovalChallenge(call, deadline)
+    ledger.request_approval(challenge)
+    return challenge
+
+
+def test_typed_reservation_retry_and_approval_consumption_under_contention(tmp_path: Path) -> None:
+    path = tmp_path / "ledger.db"
+    ledger = LedgerStore(path)
+    req = _typed_request()
+    contenders = threading.Barrier(6)
+
+    def reserve(_: int) -> ReservationResult:
+        other = LedgerStore(path)
+        contenders.wait(10)
+        return other.reserve_request(req)
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        receipts = list(pool.map(reserve, range(6)))
+    assert sum(receipt.status is ReservationStatus.RESERVED for receipt in receipts) == 1
+    assert len({receipt.entry_id for receipt in receipts}) == 1
+    call = PreparedCall(
+        receipts[0].entry_id,
+        req,
+        ("vault-revision", 1),
+        req.cloaked_args.sha256,
+        PolicyAction.REQUIRE_APPROVAL,
+    )
+    challenge = ApprovalChallenge(call, datetime.now(UTC) + timedelta(minutes=5))
+    ledger.request_approval(challenge)
+    with pytest.raises(LedgerError):
+        ledger.transition_status(call.entry_id, WalStatus.DISPATCHED)
+    with pytest.raises(LedgerError):
+        ledger.reserve_request(replace(req, cloaked_args=CanonicalPayload({})))
+    wrong = ApprovalDecision(call.entry_id, "0" * 64, "local_user", True)
+    with pytest.raises(LedgerError):
+        ledger.resolve_approval(wrong)
+
+    decision = ApprovalDecision(call.entry_id, req.cloaked_args.sha256, "local_user", True)
+    approval_barrier = threading.Barrier(2)
+
+    def resolve(_: int) -> bool:
+        other = LedgerStore(path)
+        approval_barrier.wait(10)
+        try:
+            return other.resolve_approval(decision).status is WalStatus.APPROVED
+        except LedgerError:
+            return False
+
+    def authorize(_: int) -> bool:
+        other = LedgerStore(path)
+        approval_barrier.wait(10)
+        try:
+            handoff = other.authorize_dispatch(DispatchRequest(call))
+        except LedgerError:
+            return False
+        return handoff.arguments_for_handoff(req.cloaked_args) == req.cloaked_args.as_bytes()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sum(pool.map(resolve, range(2))) == 1
+        assert sum(pool.map(authorize, range(2))) == 1
+    committed = ledger.record_outcome(DispatchOutcome(call.entry_id, WalStatus.COMMITTED))
+    duplicate = ledger.reserve_request(replace(req, request_id="9"))
+    assert duplicate == ReservationResult(ReservationStatus.DUPLICATE, committed.entry_id)
+    repeat = replace(req, request_id="9", idempotency_nonce="distinct-repeat")
+    assert ledger.reserve_request(repeat).status is ReservationStatus.RESERVED
+    assert ledger.check_inflight_retry(repeat.session_id, "9") is not None
+    assert ledger.check_inflight_retry(repeat.session_id, 9) is None
+    ledger.recover_on_startup()
+    with pytest.raises(LedgerError):
+        ledger.reserve_request(replace(repeat, request_id=10))
+    assert ledger.verify_chain() == (True, None)
+
+
+@pytest.mark.parametrize("effect", [ReversibilityClass.R0, ReversibilityClass.R1])
+def test_non_mutating_port_requests_never_use_dedup(
+    temp_ledger: LedgerStore,
+    effect: ReversibilityClass,
+) -> None:
+    request = _typed_request(effect=effect)
+    results = [temp_ledger.reserve_request(request) for _ in range(2)]
+    assert all(result.status is ReservationStatus.RESERVED for result in results)
+    assert results[0].entry_id != results[1].entry_id
+
+
+def test_approval_expiry_is_inclusive_and_persists_denial(tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    ledger = LedgerStore(tmp_path / "ledger.db", clock=lambda: now)
+    deadline = now + timedelta(seconds=10)
+    req = _typed_request()
+    challenge = _typed_challenge(ledger, req, deadline)
+    decision = ApprovalDecision(
+        challenge.call.entry_id, req.cloaked_args.sha256, "local_user", True
+    )
+    now = deadline
+    assert ledger.resolve_approval(decision).status is WalStatus.DENIED
+    with pytest.raises(LedgerError):
+        ledger.authorize_dispatch(DispatchRequest(challenge.call))
+
+    deadline = now + timedelta(seconds=10)
+    challenge = _typed_challenge(ledger, replace(req, request_id=10), deadline)
+    decision = ApprovalDecision(
+        challenge.call.entry_id, req.cloaked_args.sha256, "local_user", True
+    )
+    ledger.resolve_approval(decision)
+    now = deadline
+    with pytest.raises(LedgerError):
+        ledger.authorize_dispatch(DispatchRequest(challenge.call))
+    assert ledger.expire_approvals() == ()
+    assert ledger.check_inflight_retry(req.session_id, 10) is None
+    with closing(sqlite3.connect(ledger._db_path)) as conn:
+        assert conn.execute("SELECT status FROM wal_entries ORDER BY seq_no DESC").fetchone() == (
+            "DENIED",
+        )
+
+
+def test_r2_dispatch_requires_adapter_verified_snapshot_and_post_checksum(tmp_path: Path) -> None:
+    trusted: SnapshotReceipt | None = None
+    ledger = LedgerStore(
+        tmp_path / "ledger.db",
+        verify_snapshot_receipt=lambda call, proof: (
+            proof is trusted and call.entry_id == proof.entry_id
+        ),
+    )
+    req = _typed_request(effect=ReversibilityClass.R2)
+    reserved = ledger.reserve_request(req)
+    call = PreparedCall(
+        reserved.entry_id,
+        req,
+        ("vault-revision", 1),
+        req.cloaked_args.sha256,
+        PolicyAction.ALLOW,
+    )
+    with pytest.raises(LedgerError):
+        ledger.authorize_snapshot(call)
+    ledger.record_prepared(call)
+    permission = ledger.authorize_snapshot(call)
+    trusted = SnapshotReceipt("opaque", "c" * 64, "fs", call.entry_id, call.hydrated_payload_hash)
+    with pytest.raises(LedgerError):
+        ledger.authorize_dispatch(
+            DispatchRequest(call, replace(trusted, pre_snapshot_ref="foreign"))
+        )
+    permit = ledger.authorize_dispatch(DispatchRequest(call, trusted))
+    assert permit.request.call is permission.call
+    with pytest.raises(LedgerError):
+        ledger.authorize_snapshot(call)
+    with pytest.raises(LedgerError):
+        ledger.record_outcome(DispatchOutcome(call.entry_id, WalStatus.COMMITTED))
+    committed = ledger.record_outcome(DispatchOutcome(call.entry_id, WalStatus.COMMITTED, "d" * 64))
+    assert committed.pre_snapshot_ref == trusted.pre_snapshot_ref
+    assert committed.pre_checksum == trusted.pre_checksum
+    assert committed.post_checksum == "d" * 64
+    with pytest.raises(LedgerError):
+        permit.arguments_for_handoff(req.cloaked_args)
+
+
+def test_legacy_ledger_schema_upgrade_preserves_existing_signed_rows(tmp_path: Path) -> None:
+    path = tmp_path / "ledger.db"
+    ledger = LedgerStore(path)
+    entry = ledger.append_transition(_make_draft(status="COMMITTED"))
+    # Recreate the original signed table shape for the migration fixture.
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("DROP TRIGGER reject_wal_entries_update")
+        conn.execute("ALTER TABLE wal_entries DROP COLUMN execution_json")
+        conn.execute("PRAGMA user_version = 0")
+    upgraded = LedgerStore(path)
+    assert upgraded.verify_chain() == (True, None)
+    with closing(sqlite3.connect(path)) as conn:
+        (stored,) = conn.execute("SELECT entry_hash FROM wal_entries").fetchone()
+        assert stored == entry.entry_hash
+        assert conn.execute("PRAGMA user_version").fetchone() == (1,)
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert upgraded.reserve_request(_typed_request()).status is ReservationStatus.RESERVED

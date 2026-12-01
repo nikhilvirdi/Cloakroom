@@ -28,7 +28,6 @@ Repository = "https://github.com/nikhilvirdi/Cloakroom"
 cloakroom = "cloakroom.cli:main"
 cloak = "cloakroom.cli:main"
 cloakd = "cloakroom.cli:daemon_main"
-lint-imports = "importlinter.cli:lint_imports_command"
 
 [build-system]
 requires = ["uv_build==0.13.9"]

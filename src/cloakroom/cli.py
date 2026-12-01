@@ -32,7 +32,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command")
     check = commands.add_parser("check-config", help="validate local configuration")
     check.add_argument(
-        "--config-dir", metavar="PATH", help="directory containing the three YAML files"
+        "--config-dir",
+        metavar="PATH",
+        help="directory containing server, privacy, gazetteer, and optional timeout YAML files",
     )
     args = parser.parse_args(argv)
 

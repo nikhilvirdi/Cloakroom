@@ -11,35 +11,13 @@ from enum import StrEnum
 from hashlib import sha256
 from hmac import compare_digest
 from threading import Lock
-from typing import Any, NoReturn, Protocol, SupportsIndex
+from typing import Any, NoReturn, Protocol
 from uuid import UUID
 
 from cloakroom.canonical import canonical_object
 from cloakroom.errors import GatewayError, PolicyError
-
-
-class _OpaqueRecord:
-    """Require explicit access to record contents and reject generic serialization."""
-
-    __slots__ = ()
-
-    def __setattr__(self, name: str, value: object) -> None:
-        raise AttributeError("Contract records are read-only.")
-
-    def __delattr__(self, name: str) -> NoReturn:
-        raise AttributeError("Contract records are read-only.")
-
-    def __repr__(self) -> str:
-        return f"<{type(self).__name__}>"
-
-    def __getstate__(self) -> NoReturn:
-        raise TypeError("Contract records require an explicit serializer.")
-
-    def __reduce__(self) -> NoReturn:
-        self.__getstate__()
-
-    def __reduce_ex__(self, protocol: SupportsIndex) -> NoReturn:
-        self.__getstate__()
+from cloakroom.ports._private import _OpaqueRecord as _OpaqueRecord
+from cloakroom.ports.payload import CheckedJson as CheckedJson
 
 
 def _reject_json_constant(_value: str) -> NoReturn:
@@ -86,27 +64,6 @@ class CloakCandidate(_OpaqueRecord):
             object.__setattr__(self, "_json_type", type(value))
             return
         raise GatewayError() from None
-
-
-class CheckedJson(_OpaqueRecord):
-    """Publishable JSON issued only after checking the candidate's exact text."""
-
-    __slots__ = ("_json_type", "_text")
-
-    _json_type: type[object]
-    _text: str
-
-    def __init__(self) -> None:
-        raise GatewayError() from None
-
-    @property
-    def is_object(self) -> bool:
-        """Whether the checked top-level value is a JSON object."""
-        return self._json_type is dict
-
-    def as_json(self) -> str:
-        """Return the checked representation without a lossy decode/encode cycle."""
-        return self._text
 
 
 class TripwireOutcome(StrEnum):
@@ -185,7 +142,7 @@ class ApprovalStatus(StrEnum):
     EXPIRED = "expired"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CloakedEntity:
     """Placeholder metadata for the private privacy and restoration path."""
 
@@ -193,6 +150,13 @@ class CloakedEntity:
     entity_type: str
     tier: str
     stage: str
+
+    def __post_init__(self) -> None:
+        if any(
+            type(value) is not str
+            for value in (self.placeholder, self.entity_type, self.tier, self.stage)
+        ):
+            raise GatewayError() from None
 
 
 class Restored(_OpaqueRecord):
@@ -226,10 +190,13 @@ class Restored(_OpaqueRecord):
             raise GatewayError() from None
         try:
             arguments = canonical_object(restored_arguments)
-        except PolicyError:
+            placeholders = tuple(used_placeholders)
+        except Exception:
             pass
         else:
-            object.__setattr__(self, "used_placeholders", tuple(used_placeholders))
+            if any(type(item) is not CloakedEntity for item in placeholders):
+                raise GatewayError() from None
+            object.__setattr__(self, "used_placeholders", placeholders)
             object.__setattr__(self, "contains_identifier_tier", contains_identifier_tier)
             object.__setattr__(self, "vault_generation_id", vault_generation_id)
             object.__setattr__(self, "restored_arguments", arguments)
@@ -411,8 +378,10 @@ class ApprovalRequest(_OpaqueRecord):
             or type(created_at) is not datetime
             or created_at.tzinfo is not UTC
             or type(risk_flags) not in (list, tuple)
-            or any(type(flag) is not str for flag in risk_flags)
         ):
+            raise PolicyError() from None
+        flags = tuple(risk_flags)
+        if any(type(flag) is not str for flag in flags):
             raise PolicyError() from None
         arguments = canonical_object(restored_arguments)
         cloaked = canonical_object(cloaked_arguments)
@@ -425,7 +394,7 @@ class ApprovalRequest(_OpaqueRecord):
         object.__setattr__(self, "reviewed_action", manifest)
         object.__setattr__(self, "payload_hash", binding._digest(arguments, manifest))
         object.__setattr__(self, "created_at", created_at)
-        object.__setattr__(self, "risk_flags", tuple(risk_flags))
+        object.__setattr__(self, "risk_flags", flags)
 
     @property
     def approval_id(self) -> str:
