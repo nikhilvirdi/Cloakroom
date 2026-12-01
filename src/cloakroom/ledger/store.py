@@ -692,6 +692,19 @@ class LedgerStore:
                 challenges.append(ApprovalChallenge(call, datetime.fromisoformat(state.expires_at)))
             return tuple(challenges)
 
+    def recent_entries(self, limit: int = 100, before_seq: int | None = None) -> list[WalEntry]:
+        """Latest row of each request, newest first; ``before_seq`` pages backwards."""
+        if type(limit) is not int or (before_seq is not None and type(before_seq) is not int):
+            raise LedgerError() from None
+        bound = 2**62 if before_seq is None else before_seq
+        with self._read() as conn:
+            rows = conn.execute(
+                f"SELECT e.* FROM wal_entries e WHERE e.seq_no < ? AND {_LATEST} "
+                f"ORDER BY e.seq_no DESC LIMIT ?",
+                (bound, max(1, min(limit, 500))),
+            ).fetchall()
+            return [self._row_to_entry(row) for row in rows]
+
     def committed_r2_entries(self, tx_id: str) -> list[WalEntry]:
         """Latest committed, snapshot-backed R2 row of every request in a transaction."""
         if type(tx_id) is not str or not tx_id:
