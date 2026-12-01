@@ -13,7 +13,7 @@
 **Description:** Implement signed ledger with crash recovery
 
 #### B-02: Documents Server & Scripted Host
-**Status:** UNIT TESTED  
+**Status:** PR READY  
 **Branch:** feature/dev-b/b02-documents-scripted-host  
 **Description:** Implement reference MCP server and test harness
 
