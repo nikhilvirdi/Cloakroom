@@ -35,7 +35,7 @@ from cloakroom.ports.execution import (
     _valid_text,
 )
 from cloakroom.ports.ledger import DispatchOutcome, ReservationResult, ReservationStatus
-from cloakroom.ports.payload import CheckedJson, render_lossless_json
+from cloakroom.ports.payload import CanonicalPayload, CheckedJson, render_lossless_json
 from cloakroom.ports.types import (
     PolicyAction,
     RequestId,
@@ -633,6 +633,64 @@ class LedgerStore:
             if row is None:
                 return None
             return self._row_to_entry(row)
+
+    def get_entry(self, entry_id: str) -> WalEntry | None:
+        """Latest row of a request, found by its request id or any of its row ids."""
+        if type(entry_id) is not str or not entry_id:
+            raise LedgerError() from None
+        with self._read() as conn:
+            try:
+                row = self._latest(conn, self._request_id(conn, entry_id))
+            except LedgerError:
+                return None
+            return self._row_to_entry(row)
+
+    def open_approvals(self) -> tuple[ApprovalChallenge, ...]:
+        """Rebuild every unexpired, undispatched approval from the signed ledger.
+
+        Covers calls still awaiting a decision and calls already approved but not yet
+        dispatched, so a restarted daemon (or the Control Room) can pick them up.
+        """
+        with self._read() as conn:
+            rows = conn.execute(
+                f"SELECT e.* FROM wal_entries e WHERE e.status IN ('AWAITING_APPROVAL','APPROVED') "
+                f"AND e.execution_json IS NOT NULL AND {_LATEST} ORDER BY e.seq_no"
+            ).fetchall()
+            now = self._now()
+            challenges: list[ApprovalChallenge] = []
+            for row in rows:
+                state = _Execution.read(row)
+                if (
+                    state.policy != PolicyAction.REQUIRE_APPROVAL.value
+                    or state.expires_at is None
+                    or state.vault_generation is None
+                    or state.vault_revision is None
+                    or row["hydrated_payload_hash"] is None
+                    or state.expired(now)
+                ):
+                    continue
+                request = ToolRequest(
+                    row["session_id"],
+                    _decode_request_id(row["jsonrpc_req_id"]),
+                    row["tx_id"],
+                    state.server_id,
+                    state.tool_name,
+                    row["structural_schema_hash"],
+                    row["binding_hash"],
+                    ReversibilityClass(row["reversibility_class"]),
+                    SinkClass(row["sink_class"]),
+                    CanonicalPayload(row["cloaked_args_json"]),
+                    state.nonce,
+                )
+                call = PreparedCall(
+                    row["request_entry_id"] or row["entry_id"],
+                    request,
+                    (state.vault_generation, state.vault_revision),
+                    row["hydrated_payload_hash"],
+                    PolicyAction.REQUIRE_APPROVAL,
+                )
+                challenges.append(ApprovalChallenge(call, datetime.fromisoformat(state.expires_at)))
+            return tuple(challenges)
 
     def committed_r2_entries(self, tx_id: str) -> list[WalEntry]:
         """Latest committed, snapshot-backed R2 row of every request in a transaction."""

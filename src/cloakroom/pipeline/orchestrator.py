@@ -15,6 +15,7 @@ Stages, in order, for every ``tools/call``:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import Callable, Mapping
@@ -22,6 +23,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from hmac import compare_digest
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote, unquote
@@ -40,7 +42,13 @@ from cloakroom.errors import (
     VaultError,
 )
 from cloakroom.gateway.client_pool import DownstreamError, UncertainOutcomeError
-from cloakroom.gateway.protocol import GATEWAY_ERROR, INVALID_PARAMS, ProtocolError, RequestContext
+from cloakroom.gateway.protocol import (
+    GATEWAY_ERROR,
+    INTERNAL_ERROR,
+    INVALID_PARAMS,
+    ProtocolError,
+    RequestContext,
+)
 from cloakroom.gateway.protocol import Session as GatewaySession
 from cloakroom.policy.egress import extract_destinations
 from cloakroom.policy.taint import TaintTracker
@@ -125,18 +133,27 @@ class InMemoryApprovals:
         self.approver = approver
         self.challenges: dict[str, tuple[ApprovalChallenge, HydratedPreview]] = {}
         self._decisions: dict[str, bool] = {}
+        self._signals: dict[str, asyncio.Event] = {}
+
+    def _signal(self, entry_id: str) -> asyncio.Event:
+        return self._signals.setdefault(entry_id, asyncio.Event())
 
     def approve(self, entry_id: str) -> None:
         self._decisions[entry_id] = True
+        self._signal(entry_id).set()
 
     def deny(self, entry_id: str) -> None:
         self._decisions[entry_id] = False
+        self._signal(entry_id).set()
 
     async def await_decision(
         self, challenge: ApprovalChallenge, preview: HydratedPreview, wait_seconds: float
     ) -> ApprovalDecision | None:
         entry_id = challenge.call.entry_id
         self.challenges[entry_id] = (challenge, preview)
+        if entry_id not in self._decisions:
+            with suppress(TimeoutError):
+                await asyncio.wait_for(self._signal(entry_id).wait(), wait_seconds)
         verdict = self._decisions.get(entry_id)
         if verdict is None:
             return None
@@ -151,6 +168,7 @@ class PipelineConfig:
 
     timeouts: TimeoutProfile = field(default_factory=TimeoutProfile)
     snapshot_roots: Mapping[str, Path] = field(default_factory=dict)
+    approval_poll_seconds: float = 0.5
 
 
 @dataclass(slots=True)
@@ -160,12 +178,7 @@ class _Tool:
     quarantined: bool
 
 
-@dataclass(slots=True)
-class _Pending:
-    request_id: str | int
-    prepared: PreparedCall
-    challenge: ApprovalChallenge
-    preview: HydratedPreview
+_Outcome = dict[str, Any] | ProtocolError
 
 
 @dataclass(eq=False)
@@ -174,8 +187,6 @@ class _SessionState:
     tx_id: str = field(default_factory=lambda: uuid4().hex)
     notices: list[str] = field(default_factory=list)
     diffs: dict[str, str] = field(default_factory=dict)
-    pending: dict[str, _Pending] = field(default_factory=dict)
-    status: dict[str, str] = field(default_factory=dict)
 
 
 def _blocked(code: ErrorCode, message: str) -> ProtocolError:
@@ -263,12 +274,60 @@ class Pipeline:
         self._tools: dict[tuple[str, str], _Tool] = {}
         self._listed: set[str] = set()
         self._sessions: dict[str, _SessionState] = {}
+        self._deferred: dict[str, asyncio.Task[_Outcome]] = {}
 
     # -- lifecycle ------------------------------------------------------------------------------
 
     def start(self) -> list[WalEntry]:
         """Recover after a crash: DISPATCHED becomes UNCERTAIN and nothing is resent."""
         return self._ledger.recover_on_startup()
+
+    async def resume(self) -> int:
+        """Re-attach deferred execution to approvals that survived a restart.
+
+        Each open approval is rebuilt from the signed ledger, re-verified against the current
+        tool pin and binding, moved to the current vault revision, and then waits for the
+        operator exactly like a call made before the restart. Anything that no longer verifies
+        is left to expire unexecuted. Returns the number of approvals resumed.
+        """
+        resumed = 0
+        for challenge in self._ledger.open_approvals():
+            request = challenge.call.request
+            if challenge.call.entry_id in self._deferred:
+                continue
+            try:
+                await self._refresh(request.server_id)
+                tool = self._tools.get((request.server_id, request.tool_name))
+                binding = self._registry.get_binding(request.server_id, request.tool_name)
+                if (
+                    tool is None
+                    or tool.quarantined
+                    or tool.schema_hash != request.structural_schema_hash
+                    or not compare_digest(binding.pin_sha256, request.binding_hash)
+                ):
+                    continue
+                current = ApprovalChallenge(
+                    self._current_call(challenge.call), challenge.expires_at
+                )
+                preview = self._restricted.preview(current)
+            except (ProtocolError, RegistryError, LedgerError, VaultError):
+                continue
+            ctx = RequestContext(request.session_id, request.request_id, "resumed")
+            self._start_deferred(ctx, self._state(request.session_id), binding, current, preview)
+            resumed += 1
+        return resumed
+
+    async def close(self) -> None:
+        """Stop every waiting approval task.
+
+        An approval nobody has answered stays in the ledger until it expires. A call that was
+        already past the durable DISPATCHED flush is recovered as UNCERTAIN at the next start.
+        """
+        tasks = list(self._deferred.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self._deferred.clear()
 
     def invalidate_tools(self, server_id: str) -> None:
         """Forget a server's tool list so the next use re-verifies every pin."""
@@ -395,11 +454,12 @@ class Pipeline:
                 ErrorCode.DUPLICATE_OF_RECEIPT,
             )
         if reservation.status is ReservationStatus.EXISTING:
-            existing = self._ledger.check_inflight_retry(ctx.session_id, ctx.request_id)
-            if existing is None or existing.status in (WalStatus.DISPATCHED, WalStatus.UNCERTAIN):
+            running = self._deferred.get(entry_id)
+            if running is not None:  # a retry of a call whose approval is still being awaited
+                return await self._join(running, entry_id)
+            existing = self._ledger.get_entry(entry_id)
+            if existing is None or existing.status is not WalStatus.RESERVED:
                 raise _blocked(ErrorCode.UNCERTAIN_OUTCOME, "The action is already in flight.")
-            if existing.status is not WalStatus.RESERVED:
-                return await self._resume(ctx, state, binding, entry_id)
 
         # Stages 3-4: handles, then policy.
         try:
@@ -424,7 +484,6 @@ class Pipeline:
             raise _blocked(ErrorCode.POLICY_BLOCKED, "Policy could not be evaluated.") from None
         if decision.action is PolicyAction.HARD_DENY:
             self._abort(entry_id)
-            state.status[entry_id] = "DENIED"
             raise _blocked(ErrorCode.POLICY_BLOCKED, "Blocked by policy.")
         try:
             prepared = self._restricted.prepare(
@@ -444,62 +503,100 @@ class Pipeline:
             )
             self._ledger.request_approval(challenge)
             preview = self._restricted.preview(challenge)
-            state.pending[entry_id] = _Pending(ctx.request_id, prepared, challenge, preview)
-            state.status[entry_id] = "AWAITING_APPROVAL"
-            if not await self._approved(state, entry_id):
-                return self._pending_result(entry_id)
-        return await self._dispatch(ctx, state, binding, request, prepared, entry_id)
+            task = self._start_deferred(ctx, state, binding, challenge, preview)
+            return await self._join(task, entry_id)
+        return await self._dispatch(ctx, state, binding, prepared, entry_id)
 
-    async def _resume(
-        self, ctx: RequestContext, state: _SessionState, binding: ToolBinding, entry_id: str
-    ) -> dict[str, Any]:
-        """A host retry of a call that is waiting for, or already holds, an approval."""
-        pending = state.pending.get(entry_id)
-        if pending is None:
-            raise _blocked(ErrorCode.PENDING_APPROVAL, "Approval is pending; poll inspect_status.")
-        if not await self._approved(state, entry_id):
+    def _start_deferred(
+        self,
+        ctx: RequestContext,
+        state: _SessionState,
+        binding: ToolBinding,
+        challenge: ApprovalChallenge,
+        preview: HydratedPreview,
+    ) -> asyncio.Task[_Outcome]:
+        """Run the approval wait and the approved call in the gateway, not in the host's call."""
+        entry_id = challenge.call.entry_id
+        task = asyncio.create_task(self._run_deferred(ctx, state, binding, challenge, preview))
+        self._deferred[entry_id] = task
+
+        def forget(done: asyncio.Task[_Outcome]) -> None:
+            if self._deferred.get(entry_id) is done:
+                del self._deferred[entry_id]
+
+        task.add_done_callback(forget)
+        return task
+
+    async def _join(self, task: asyncio.Task[_Outcome], entry_id: str) -> dict[str, Any]:
+        """Wait up to the host's patience; past it the call keeps running and is polled."""
+        try:
+            outcome = await asyncio.wait_for(
+                asyncio.shield(task), float(self._config.timeouts.host_wait_seconds)
+            )
+        except TimeoutError:
             return self._pending_result(entry_id)
-        return await self._dispatch(
-            ctx, state, binding, pending.prepared.request, pending.prepared, entry_id
-        )
+        if isinstance(outcome, ProtocolError):
+            raise outcome
+        return outcome
 
     @staticmethod
     def _pending_result(entry_id: str) -> dict[str, Any]:
         return _tool_error(
             "PENDING_APPROVAL",
-            "Waiting for local approval; repeat the call or poll inspect_status.",
+            "Waiting for local approval; the gateway will run the call once it is approved. "
+            "Poll inspect_status with the approval_id.",
             approval_id=entry_id,
         )
 
-    async def _approved(self, state: _SessionState, entry_id: str) -> bool:
-        """True once approved; False while pending; raises if denied."""
-        pending = state.pending[entry_id]
-        current = self._ledger.check_inflight_retry(
-            pending.prepared.request.session_id, pending.request_id
-        )
-        if current is not None and current.status is WalStatus.APPROVED:
-            return True
-        decision = await self._approvals.await_decision(
-            pending.challenge, pending.preview, float(self._config.timeouts.host_wait_seconds)
-        )
-        if decision is None:
-            return False
+    async def _run_deferred(
+        self,
+        ctx: RequestContext,
+        state: _SessionState,
+        binding: ToolBinding,
+        challenge: ApprovalChallenge,
+        preview: HydratedPreview,
+    ) -> _Outcome:
         try:
-            if not pending.challenge.matches(decision):
-                raise LedgerError() from None
-            resolved = self._ledger.resolve_approval(decision)
-        except LedgerError:
-            state.pending.pop(entry_id, None)
-            state.status[entry_id] = "DENIED"
-            raise _blocked(ErrorCode.ACTION_DENIED_BY_USER, "Approval was refused.") from None
-        if resolved.status is not WalStatus.APPROVED:
-            state.pending.pop(entry_id, None)
-            state.status[entry_id] = "DENIED"
-            raise _blocked(ErrorCode.ACTION_DENIED_BY_USER, "Action denied by the user.")
-        state.status[entry_id] = "APPROVED"
-        return True
+            await self._await_approval(challenge, preview)
+            return await self._dispatch(
+                ctx, state, binding, challenge.call, challenge.call.entry_id
+            )
+        except ProtocolError as error:
+            return error
+        except Exception:
+            return ProtocolError(INTERNAL_ERROR, "Internal error.")
 
-    def _current_call(self, state: _SessionState, prepared: PreparedCall) -> PreparedCall:
+    async def _await_approval(self, challenge: ApprovalChallenge, preview: HydratedPreview) -> None:
+        """Return once approved; raise if denied or expired. The ledger is the source of truth."""
+        entry_id = challenge.call.entry_id
+        poll = self._config.approval_poll_seconds
+        loop = asyncio.get_running_loop()
+        while True:
+            entry = self._ledger.get_entry(entry_id)
+            if entry is None:
+                raise _blocked(ErrorCode.ACTION_DENIED_BY_USER, "Action denied by the user.")
+            if entry.status is WalStatus.APPROVED:
+                return
+            if entry.status is not WalStatus.AWAITING_APPROVAL:
+                raise _blocked(ErrorCode.ACTION_DENIED_BY_USER, "Action denied by the user.")
+            if challenge.is_expired(datetime.now(UTC)):
+                self._ledger.expire_approvals()
+                raise _blocked(ErrorCode.ACTION_DENIED_BY_USER, "Approval expired.")
+            started = loop.time()
+            decision = await self._approvals.await_decision(challenge, preview, poll)
+            if decision is not None:
+                try:
+                    if not challenge.matches(decision):
+                        raise LedgerError() from None
+                    self._ledger.resolve_approval(decision)
+                except LedgerError:
+                    raise _blocked(
+                        ErrorCode.ACTION_DENIED_BY_USER, "Approval was refused."
+                    ) from None
+            elif (idle := poll - (loop.time() - started)) > 0:
+                await asyncio.sleep(idle)  # a resolver that returns at once must not busy-loop
+
+    def _current_call(self, prepared: PreparedCall) -> PreparedCall:
         """Re-prepare an approved call at the current vault revision.
 
         Other calls may have advanced the vault while the approval waited. The approval is
@@ -517,7 +614,6 @@ class Pipeline:
                 raise LedgerError() from None
             self._ledger.rebind_prepared(prepared, fresh)
         except (LedgerError, VaultError):
-            state.pending.pop(entry_id, None)
             raise _blocked(
                 ErrorCode.ACTION_DENIED_BY_USER, "Approved content changed; approval void."
             ) from None
@@ -548,12 +644,11 @@ class Pipeline:
         ctx: RequestContext,
         state: _SessionState,
         binding: ToolBinding,
-        request: ToolRequest,
         prepared: PreparedCall,
         entry_id: str,
     ) -> dict[str, Any]:
         if prepared.policy_action is PolicyAction.REQUIRE_APPROVAL:
-            prepared = self._current_call(state, prepared)
+            prepared = self._current_call(prepared)
         receipt: SnapshotReceipt | None = None
         target: SnapshotTarget | None = None
         if binding.r_class is ReversibilityClass.R2:  # stage 6
@@ -572,11 +667,9 @@ class Pipeline:
         try:
             authorization = self._ledger.authorize_dispatch(DispatchRequest(prepared, receipt))
         except LedgerError:
-            state.pending.pop(entry_id, None)
             raise _blocked(
                 ErrorCode.ACTION_DENIED_BY_USER, "Approval expired or was consumed."
             ) from None
-        state.pending.pop(entry_id, None)
         try:
             payload = self._hydrator.hydrate_verified(authorization)
         except (LedgerError, VaultError):
@@ -588,35 +681,29 @@ class Pipeline:
             )
         except UncertainOutcomeError:
             self._ledger.record_outcome(DispatchOutcome(entry_id, WalStatus.UNCERTAIN))
-            state.status[entry_id] = "UNCERTAIN"
             raise _blocked(
                 ErrorCode.UNCERTAIN_OUTCOME, "Outcome is uncertain; not retried."
             ) from None
         except DownstreamError as error:
             self._ledger.record_outcome(DispatchOutcome(entry_id, WalStatus.FAILED))
-            state.status[entry_id] = "FAILED"
             return self._publish_error(ctx, entry_id, binding, error.payload)
         except DispatcherError:
             self._ledger.record_outcome(DispatchOutcome(entry_id, WalStatus.FAILED))
-            state.status[entry_id] = "FAILED"
             raise _blocked(ErrorCode.CLOAKED_ERROR, "Downstream server unavailable.") from None
 
         # Stage 8: outcome.
         failed = raw.get("isError") is True
         if failed:
             self._ledger.record_outcome(DispatchOutcome(entry_id, WalStatus.FAILED))
-            state.status[entry_id] = "FAILED"
         else:
             try:
                 post = self._snapshots.compute_post_checksum(target) if target is not None else None
             except SnapshotError:
                 self._ledger.record_outcome(DispatchOutcome(entry_id, WalStatus.UNCERTAIN))
-                state.status[entry_id] = "UNCERTAIN"
                 raise _blocked(
                     ErrorCode.UNCERTAIN_OUTCOME, "Post-state could not be verified."
                 ) from None
             self._ledger.record_outcome(DispatchOutcome(entry_id, WalStatus.COMMITTED, post))
-            state.status[entry_id] = "COMMITTED"
         return self._publish(ctx, state, entry_id, binding, raw)
 
     # -- stage 9: escape, cloak, taint ------------------------------------------------------------
@@ -686,21 +773,26 @@ class Pipeline:
             state.tx_id = uuid4().hex  # taint is deliberately left untouched
             return _text_result(f"Transaction {state.tx_id} started.", tx_id=state.tx_id)
         if name == "inspect_status":
-            identifier = args.get("id", "")
-            return _text_result(
-                f"{identifier}: {self._status_of(ctx, state, identifier)}",
-                id=identifier,
-                status=self._status_of(ctx, state, identifier),
-            )
+            return self._inspect(args.get("id", ""))
         return self._undo(ctx, state, args.get("tx_id") or state.tx_id)
 
-    def _status_of(self, ctx: RequestContext, state: _SessionState, identifier: str) -> str:
-        pending = state.pending.get(identifier)
-        if pending is not None:
-            live = self._ledger.check_inflight_retry(ctx.session_id, pending.request_id)
-            if live is not None:
-                return live.status.value
-        return state.status.get(identifier, "UNKNOWN")
+    def _inspect(self, identifier: str) -> dict[str, Any]:
+        """Report a call's ledger status and, once finished, its retained cloaked result.
+
+        The id is an unguessable capability issued with ``approval_id``. The tool reports
+        and never approves or executes anything.
+        """
+        entry = self._ledger.get_entry(identifier) if identifier else None
+        if entry is None:
+            return _text_result(f"{identifier}: UNKNOWN", id=identifier, status="UNKNOWN")
+        structured: dict[str, Any] = {"id": identifier, "status": entry.status.value}
+        if entry.cloaked_result_json is not None:
+            structured["result"] = json.loads(entry.cloaked_result_json)
+        return {
+            "content": [{"type": "text", "text": f"{identifier}: {entry.status.value}"}],
+            "isError": False,
+            "structuredContent": structured,
+        }
 
     def _undo(self, ctx: RequestContext, state: _SessionState, tx_id: str) -> dict[str, Any]:
         # History comes from the signed ledger, so it survives a daemon restart. A host may

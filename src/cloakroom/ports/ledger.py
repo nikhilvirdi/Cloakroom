@@ -158,6 +158,17 @@ class LedgerPort(Protocol):
         """
         ...
 
+    def get_entry(self, entry_id: str) -> WalEntry | None:
+        """Return the latest row of a request, or None if the ledger has never seen the id.
+
+        Carries the status and, once recorded, the cloaked result for ``inspect_status``.
+        """
+        ...
+
+    def open_approvals(self) -> tuple[ApprovalChallenge, ...]:
+        """Rebuild the unexpired, undispatched approvals (awaiting or approved) from the ledger."""
+        ...
+
     def committed_r2_entries(self, tx_id: str) -> list[WalEntry]:
         """Return the latest committed, snapshot-backed R2 row per request in a transaction.
 

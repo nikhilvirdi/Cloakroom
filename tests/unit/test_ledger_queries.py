@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -11,6 +12,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cloakroom.errors import LedgerError
 from cloakroom.ledger import LedgerStore, signing
 from cloakroom.ports import (
+    ApprovalChallenge,
+    ApprovalDecision,
     CanonicalPayload,
     DispatchOutcome,
     DispatchRequest,
@@ -149,3 +152,80 @@ def test_compensation_by_the_original_request_id_still_works(tmp_path: Path) -> 
         is WalStatus.COMPENSATED
     )
     assert ledger.committed_r2_entries("tx-1") == []
+
+
+# -- get_entry and open_approvals ------------------------------------------------------------------
+
+
+def test_get_entry_finds_a_request_by_request_id_or_any_row_id(tmp_path: Path) -> None:
+    ledger = _ledger(tmp_path / "ledger.db")
+    committed = _commit(ledger, _request(1))
+    by_row = ledger.get_entry(committed.entry_id)
+    assert by_row is not None and by_row.status is WalStatus.COMMITTED
+    assert ledger.get_entry("f" * 32) is None
+    for bad in ("", None, 7):
+        with pytest.raises(LedgerError):
+            ledger.get_entry(bad)  # type: ignore[arg-type]
+
+
+def _awaiting(ledger: LedgerStore, number: int, expires: datetime) -> ApprovalChallenge:
+    request = _request(number, effect=ReversibilityClass.R4)
+    reserved = ledger.reserve_request(request)
+    call = PreparedCall(
+        reserved.entry_id,
+        request,
+        ("vault", 7),
+        request.cloaked_args.sha256,
+        PolicyAction.REQUIRE_APPROVAL,
+    )
+    challenge = ApprovalChallenge(call, expires)
+    ledger.request_approval(challenge)
+    return challenge
+
+
+def test_open_approvals_rebuilds_pending_and_approved_calls_after_a_restart(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "ledger.db"
+    now = datetime.now(UTC)
+    first = _ledger(path)
+    waiting = _awaiting(first, 1, now + timedelta(minutes=5))
+    approved = _awaiting(first, 2, now + timedelta(minutes=5))
+    first.resolve_approval(
+        ApprovalDecision(
+            approved.call.entry_id, approved.call.hydrated_payload_hash, "local_user", True
+        )
+    )
+    denied = _awaiting(first, 3, now + timedelta(minutes=5))
+    first.resolve_approval(
+        ApprovalDecision(
+            denied.call.entry_id, denied.call.hydrated_payload_hash, "local_user", False
+        )
+    )
+    _awaiting(first, 4, now + timedelta(seconds=1))  # expires shortly; filtered by time below
+    _commit(first, _request(5))  # unrelated committed work is not an approval
+
+    restarted = _ledger(path)
+    rebuilt = {c.call.entry_id: c for c in restarted.open_approvals() if c.expires_at > now}
+    assert set(rebuilt) >= {waiting.call.entry_id, approved.call.entry_id}
+    assert denied.call.entry_id not in rebuilt
+    again = rebuilt[waiting.call.entry_id]
+    # Everything the ledger signed is reproduced exactly, so the original call can proceed.
+    assert again.call == waiting.call and again.expires_at == waiting.expires_at
+    assert again.call.request.cloaked_args == waiting.call.request.cloaked_args
+    assert restarted.verify_chain() == (True, None)
+
+
+def test_open_approvals_omits_expired_ones(tmp_path: Path) -> None:
+    class Clock:
+        now = datetime.now(UTC)
+
+        def __call__(self) -> datetime:
+            return self.now
+
+    clock = Clock()
+    ledger = LedgerStore(tmp_path / "ledger.db", clock=clock)
+    challenge = _awaiting(ledger, 1, clock.now + timedelta(minutes=1))
+    assert [c.call.entry_id for c in ledger.open_approvals()] == [challenge.call.entry_id]
+    clock.now += timedelta(minutes=1)
+    assert ledger.open_approvals() == ()

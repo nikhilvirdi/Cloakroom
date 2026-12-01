@@ -33,6 +33,7 @@ class Composed:
     _stack: ExitStack
 
     async def aclose(self) -> None:
+        await self.pipeline.close()
         await self.pool.shutdown()
         self._stack.close()
 

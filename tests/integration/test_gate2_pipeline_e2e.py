@@ -24,6 +24,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from harness.scripted_host import ScriptedHost
 
+from cloakroom.configuration.models import TimeoutProfile
 from cloakroom.configuration.paths import RuntimePaths
 from cloakroom.gateway import CloakDaemon, RequestContext, ServerSpec
 from cloakroom.gateway.daemon_lock import ensure_private_directory
@@ -35,6 +36,7 @@ from cloakroom.pipeline import (
     compose_pipeline,
 )
 from cloakroom.ports import CanonicalPayload, DispatchAuthorization
+from cloakroom.registry import Registry
 from cloakroom.snapshots import SnapshotStore
 from cloakroom.vault import _keychain, storage
 
@@ -194,7 +196,13 @@ async def rig(tmp_path: Path, *, with_host: bool = True) -> AsyncIterator[Rig]:
         servers={"documents": spec},
         approvals=approvals,
         bindings_path=paths.tool_bindings,
-        config=PipelineConfig(snapshot_roots={"documents": workspace}),
+        config=PipelineConfig(
+            timeouts=TimeoutProfile(
+                host_wait_seconds=1, approval_ttl_seconds=60, downstream_timeout_seconds=30
+            ),
+            snapshot_roots={"documents": workspace},
+            approval_poll_seconds=0.1,
+        ),
         snapshot_store=SnapshotStore(paths.snapshots_dir, key=bytes(range(32))),
         wrap_dispatcher=wrap,
     )
@@ -226,6 +234,16 @@ async def rig(tmp_path: Path, *, with_host: bool = True) -> AsyncIterator[Rig]:
             await host.__aexit__(None, None, None)
         await daemon.stop()
         await composed.aclose()
+
+
+async def _settled(r: Rig, approval_id: str, *, wait: float = 20.0) -> dict[str, Any]:
+    """Poll inspect_status until the gateway has finished (or refused) the deferred call."""
+    async with asyncio.timeout(wait):
+        while True:
+            status = (await r.call("inspect_status", {"id": approval_id}))["structuredContent"]
+            if status["status"] not in {"AWAITING_APPROVAL", "APPROVED", "DISPATCHED"}:
+                return dict(status)
+            await asyncio.sleep(0.1)
 
 
 def _handles(result: Any) -> list[str]:
@@ -301,15 +319,22 @@ async def test_untrusted_r2_write_waits_for_approval_bound_to_the_exact_payload(
             "status"
         ] == "AWAITING_APPROVAL"
 
+        # The host asking again while it waits joins the same approval; nothing new is raised.
+        repeat = await r.call("documents.write_note", write_args, req_id="write-1")
+        assert repeat["structuredContent"]["approval_id"] == approval_id
+        assert list(r.approvals.challenges) == [approval_id]
+
         (r.approvals.approve if approve else r.approvals.deny)(approval_id)
-        again = await r.call("documents.write_note", write_args, req_id="write-1")
+        final = await _settled(r, approval_id)
         if approve:
-            assert again["isError"] is False
+            assert final["status"] == "COMMITTED"
             written = (r.workspace / "summary.txt").read_text(encoding="utf-8")
             assert written == f"Copied {PRIVATE_EMAIL}", "the exact hydrated bytes were sent"
             assert r.counter.calls[-1] == "documents.write_note"
+            assert PRIVATE_EMAIL not in json.dumps(final), "the retained result is cloaked"
+            assert final["result"]["isError"] is False
         else:
-            assert _error_code(again) == "ACTION_DENIED_BY_USER"
+            assert final["status"] == "DENIED" and "result" not in final
             assert not (r.workspace / "summary.txt").exists()
             assert r.counter.calls == ["documents.read_document"]
 
@@ -545,9 +570,93 @@ async def test_approval_stays_valid_when_other_calls_change_the_vault_while_it_w
         assert r.composed.pipeline._vault._storage.current_revision() != revision  # type: ignore[attr-defined]
 
         r.approvals.approve(approval_id)
-        done = await r.call("documents.write_note", args, req_id="w-1")
-        assert done["isError"] is False
+        assert (await _settled(r, approval_id))["status"] == "COMMITTED"
         assert (r.workspace / "summary.txt").read_text(
             encoding="utf-8"
         ) == f"Copied {PRIVATE_EMAIL}"
         assert "FAILED" not in r.statuses().values()
+
+
+# -- deferred approvals survive a restart ---------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_pending_approval_is_resumed_after_a_restart_and_run_once_approved(
+    profile: Path,
+) -> None:
+    async with rig(profile, with_host=False) as r:
+        pipeline = r.composed.pipeline
+        ctx = RequestContext("session-a", "w-1", "gate2")
+        read = await pipeline.call_tool(
+            ctx, "documents.read_document", CanonicalPayload({"path": "bill.txt"})
+        )
+        (token,) = {t for t in _handles(read) if t.startswith("[EMAIL_")}
+        args = CanonicalPayload({"filename": "summary.txt", "content": f"Copied {token}"})
+        pending = await pipeline.call_tool(ctx, "documents.write_note", args)
+        approval_id = pending["structuredContent"]["approval_id"]
+        assert not (r.workspace / "summary.txt").exists()
+
+        # The daemon dies: every in-memory task, session, and tool cache is gone.
+        await pipeline.close()
+        pipeline._sessions.clear()
+        pipeline._tools.clear()
+        pipeline._listed.clear()
+        assert pipeline._deferred == {}
+        reopened = InMemoryApprovals()
+        pipeline._approvals = reopened
+
+        assert await pipeline.resume() == 1
+        assert await pipeline.resume() == 0, "an approval already being awaited is not duplicated"
+        await asyncio.sleep(0.3)
+        assert list(reopened.challenges) == [approval_id], "the operator can see it again"
+        assert not (r.workspace / "summary.txt").exists(), "resuming never executes by itself"
+
+        reopened.approve(approval_id)
+        other = RequestContext("session-after-restart", "i-1", "gate2")
+        async with asyncio.timeout(20):
+            while True:
+                status = (
+                    await pipeline.call_tool(
+                        other, "inspect_status", CanonicalPayload({"id": approval_id})
+                    )
+                )["structuredContent"]
+                if status["status"] == "COMMITTED":
+                    break
+                await asyncio.sleep(0.1)
+        assert (r.workspace / "summary.txt").read_text(
+            encoding="utf-8"
+        ) == f"Copied {PRIVATE_EMAIL}"
+        assert PRIVATE_EMAIL not in json.dumps(status)
+        assert r.counter.calls.count("documents.write_note") == 1
+
+
+@pytest.mark.asyncio
+async def test_resume_skips_approvals_whose_tool_pin_has_drifted(profile: Path) -> None:
+    async with rig(profile, with_host=False) as r:
+        pipeline = r.composed.pipeline
+        ctx = RequestContext("session-a", "w-1", "gate2")
+        await pipeline.call_tool(
+            ctx, "documents.read_document", CanonicalPayload({"path": "plain.txt"})
+        )
+        args = CanonicalPayload({"filename": "n.txt", "content": "hello"})
+        pending = await pipeline.call_tool(ctx, "documents.write_note", args)
+        approval_id = pending["structuredContent"]["approval_id"]
+
+        await pipeline.close()
+        pipeline._sessions.clear()
+        pipeline._listed.clear()
+        pipeline._tools.clear()
+        # The server's tool definition no longer matches what was approved.
+        _write_pins_for(r.paths, "write_note")
+        pipeline._registry = Registry(r.paths.tool_bindings, r.paths.mcp_lock)
+        assert await pipeline.resume() == 0
+        pipeline._approvals = InMemoryApprovals()
+        pipeline._approvals.approve(approval_id)  # even an approval cannot revive it
+        await asyncio.sleep(0.3)
+        assert not (r.workspace / "n.txt").exists()
+        assert r.counter.calls == ["documents.read_document"]
+
+
+def _write_pins_for(paths: RuntimePaths, tool: str) -> None:
+    stale = {"structural_hash": "0" * 64, "description_hash": "1" * 64, "pin_version": 1}
+    paths.mcp_lock.write_text(json.dumps({"pins": {"documents": {tool: stale}}}), encoding="utf-8")
