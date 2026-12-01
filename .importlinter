@@ -22,7 +22,9 @@ type = independence
 modules =
     cloakroom.vault
     cloakroom.cloak
+    cloakroom.registry
     cloakroom.ledger
+    cloakroom.snapshots
     cloakroom.gateway
     cloakroom.policy
     cloakroom.discovery
@@ -34,7 +36,9 @@ type = forbidden
 source_modules =
     cloakroom.cloak
     cloakroom.cli
+    cloakroom.registry
     cloakroom.ledger
+    cloakroom.snapshots
     cloakroom.gateway
     cloakroom.policy
     cloakroom.discovery
@@ -42,3 +46,19 @@ source_modules =
 forbidden_modules =
     cloakroom.vault.storage
     cloakroom.vault.engine
+
+[importlinter:contract:composition-root-only]
+name = Only cloakroom.pipeline and cloakroom.cli may wire features together
+type = forbidden
+source_modules =
+    cloakroom.vault
+    cloakroom.cloak
+    cloakroom.registry
+    cloakroom.ledger
+    cloakroom.snapshots
+    cloakroom.gateway
+    cloakroom.policy
+    cloakroom.discovery
+    cloakroom.controlroom
+forbidden_modules =
+    cloakroom.pipeline
