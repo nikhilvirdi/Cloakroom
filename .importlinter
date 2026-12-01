@@ -1,0 +1,34 @@
+[importlinter]
+root_package = cloakroom
+include_external_packages = True
+
+[importlinter:contract:ports-purity]
+name = Ports may only import stdlib, pydantic, and cloakroom.errors
+type = forbidden
+source_modules =
+    cloakroom.ports
+forbidden_modules =
+    cloakroom.vault
+    cloakroom.cloak
+    cloakroom.canonical
+    cloakroom.serialization
+    cloakroom.contracts
+    cloakroom.observability
+    cloakroom.configuration
+
+[importlinter:contract:feature-independence]
+name = Feature packages must never import sibling features
+type = independence
+modules =
+    cloakroom.vault
+    cloakroom.cloak
+
+[importlinter:contract:sole-decrypt-hydrator]
+name = Only cloakroom.vault.hydrator may import vault decryption
+type = forbidden
+source_modules =
+    cloakroom.cloak
+    cloakroom.cli
+forbidden_modules =
+    cloakroom.vault.storage
+    cloakroom.vault.engine

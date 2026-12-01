@@ -31,6 +31,7 @@ jobs:
       - run: uv run --locked ruff format --check .
       - run: uv run --locked mypy src
       - run: uv run --locked mypy tests
+      - run: uv run --locked lint-imports
       - run: uv run --locked pytest -W error::ResourceWarning -W error::pytest.PytestUnraisableExceptionWarning
       - run: uv run --locked cloakroom --help
       - run: uv run --locked cloakroom --version

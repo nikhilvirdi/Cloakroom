@@ -1046,7 +1046,9 @@ class VaultStorage:
                         if (
                             row.revision != len(entries) + 1
                             or row.number > self._enrollment.token_floors.get(row.entity_type, 0)
-                            or not 1 <= int.from_bytes(row.nonce[:8]) <= self._enrollment.nonce_floor
+                            or not 1
+                            <= int.from_bytes(row.nonce[:8])
+                            <= self._enrollment.nonce_floor
                         ):
                             raise VaultError() from None
                         remaining -= len(row.ciphertext) - 24  # AEAD tag and two frame lengths.
@@ -1054,7 +1056,15 @@ class VaultStorage:
                             break
                         root = _extend_root(root, row)
                         canonical, restore_value = _decrypt(keys, self._enrollment, row)
-                        entries.append(_Mapping(row.entity_type, row.number, row.canonical_version, canonical, restore_value))
+                        entries.append(
+                            _Mapping(
+                                row.entity_type,
+                                row.number,
+                                row.canonical_version,
+                                canonical,
+                                restore_value,
+                            )
+                        )
                     else:
                         if len(entries) != self._commit.revision or not compare_digest(
                             root, self._commit.root
@@ -1153,11 +1163,11 @@ class VaultStorage:
         canonical: bytes,
         restore_value: bytes,
     ) -> None:
-        self._insert_batch(keys, (_Mapping(entity_type, number, canonical_version, canonical, restore_value),))
+        self._insert_batch(
+            keys, (_Mapping(entity_type, number, canonical_version, canonical, restore_value),)
+        )
 
-    def _materialize(
-        self, source: _Enrollment, pending: tuple[_Mapping, ...]
-    ) -> tuple[str, int]:
+    def _materialize(self, source: _Enrollment, pending: tuple[_Mapping, ...]) -> tuple[str, int]:
         with self._operation() as keys:
             # Enrollment is replaced on every transition, including recovery of burned slots.
             # A stale prediction is an ordinary refusal and leaves the session usable.
@@ -1194,11 +1204,22 @@ class VaultStorage:
         with self._current(keys, write=True) as connection:
             for offset, item in enumerate(pending, start=1):
                 _ensure_deadline(deadline)
-                if self._find(connection, keys, item.entity, item.canonical, item.version, item.value) is not None:
+                if (
+                    self._find(
+                        connection, keys, item.entity, item.canonical, item.version, item.value
+                    )
+                    is not None
+                ):
                     raise VaultError() from None
                 row = _encrypt_row(
-                    keys, state, item.entity, item.number, item.version,
-                    item.canonical, item.value, state.nonce_floor + offset,
+                    keys,
+                    state,
+                    item.entity,
+                    item.number,
+                    item.version,
+                    item.canonical,
+                    item.value,
+                    state.nonce_floor + offset,
                     self._commit.revision + offset,
                 )
                 _write_row(connection, row)
@@ -1260,8 +1281,12 @@ class _AllocationPlan:
     """Request-local mappings over one authenticated inventory and its allocation floors."""
 
     def __init__(
-        self, storage: VaultStorage, source: _Enrollment, entries: tuple[_Mapping, ...],
-        max_entries: int, max_bytes: int,
+        self,
+        storage: VaultStorage,
+        source: _Enrollment,
+        entries: tuple[_Mapping, ...],
+        max_entries: int,
+        max_bytes: int,
     ) -> None:
         self._storage = storage
         self._source = source
@@ -1287,7 +1312,11 @@ class _AllocationPlan:
         generation, count = self.current_revision()
         if count > max_entries or self._bytes > max_bytes:
             raise VaultError() from None
-        return generation, count, tuple(row.protection() for row in (*self._entries, *self._pending))
+        return (
+            generation,
+            count,
+            tuple(row.protection() for row in (*self._entries, *self._pending)),
+        )
 
     def mint_or_reuse(
         self, entity_type: Entity, *, canonical: bytes, restore_value: bytes, canonical_version: int
@@ -1319,13 +1348,22 @@ class _AllocationPlan:
         return number
 
     def _mint_from_authenticated_date(
-        self, *, source: bytes, target: bytes, version: int, restore_value: bytes, generation_id: str
+        self,
+        *,
+        source: bytes,
+        target: bytes,
+        version: int,
+        restore_value: bytes,
+        generation_id: str,
     ) -> int:
-        if generation_id != self._source.generation_id or (
-            "DATE", version, source, restore_value
-        ) not in self._numbers:
+        if (
+            generation_id != self._source.generation_id
+            or ("DATE", version, source, restore_value) not in self._numbers
+        ):
             raise VaultError() from None
-        return self.mint_or_reuse("DATE", canonical=target, restore_value=restore_value, canonical_version=version)
+        return self.mint_or_reuse(
+            "DATE", canonical=target, restore_value=restore_value, canonical_version=version
+        )
 
     def materialize(self) -> tuple[str, int]:
         if self._sealed:

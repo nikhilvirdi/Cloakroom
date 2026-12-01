@@ -24,8 +24,8 @@ from cloakroom.vault.storage import (
     _MAX_NUMBER,
     _MAX_VALUE_BYTES,
     SCALAR_CANONICAL_VERSION,
-    _AllocationPlan,
     VaultStorage,
+    _AllocationPlan,
     _frame,
     _validate_restore_representation,
 )
@@ -246,7 +246,7 @@ class _TypedMinter(Generic[_Store]):
         )
         return f"[DATE_{number}]"
 
-    
+
 class VaultMintPlan(_TypedMinter[_AllocationPlan]):
     """Predict exact token assignments without reserving keys, nonces or numbers."""
 

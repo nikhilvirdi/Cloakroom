@@ -122,7 +122,9 @@ def validate_inline_data(text: str, consume_budget: Callable[[int], None]) -> No
     if any(char in normalized for char in "\t\r\n"):
         consume_budget(len(normalized))
         normalized = normalized.translate(_URL_IGNORED)
-    if normalized != text and (_DATA_URI_SCHEME.search(normalized) or _DATA_URI_SCHEME.search(text)):
+    if normalized != text and (
+        _DATA_URI_SCHEME.search(normalized) or _DATA_URI_SCHEME.search(text)
+    ):
         raise PrivacyPipelineError() from None
 
     for scheme in _DATA_URI_SCHEME.finditer(text):

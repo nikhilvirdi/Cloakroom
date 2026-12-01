@@ -60,6 +60,14 @@ class LoggingSettings(BaseSettings):
     log_level: LogLevel = LogLevel.WARNING
 
 
+class TimeoutProfile(_YamlModel):
+    """Host approval wait and downstream timeout profile."""
+
+    host_wait_seconds: int = Field(default=30, ge=1, le=300)
+    approval_ttl_seconds: int = Field(default=300, ge=30, le=3600)
+    downstream_timeout_seconds: int = Field(default=60, ge=5, le=600)
+
+
 class Settings(LoggingSettings):
     """Process settings. Explicit values override the environment and defaults."""
 
@@ -184,3 +192,4 @@ class Configuration(BaseModel):
     servers: Servers = Field(default_factory=Servers, repr=False, exclude=True)
     privacy_policy: PrivacyPolicy = Field(default_factory=PrivacyPolicy)
     gazetteer: Gazetteer = Field(default_factory=Gazetteer, repr=False, exclude=True)
+    timeout_profile: TimeoutProfile = Field(default_factory=TimeoutProfile)

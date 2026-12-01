@@ -58,3 +58,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     log_event(logger, LogLevel.INFO, Event.CONFIGURATION_VALIDATED)
     return 0
+
+
+def daemon_main(argv: Sequence[str] | None = None) -> int:
+    """Entry point for cloakd daemon (stub until B-04)."""
+    print("cloakd: daemon gateway not yet implemented (B-04)", file=__import__("sys").stderr)
+    return 2

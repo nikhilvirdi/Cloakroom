@@ -63,3 +63,44 @@ class PolicyError(CloakroomError):
     """A policy rule could not be evaluated or applied."""
 
     message = "Policy operation failed."
+
+
+class RegistryError(CloakroomError):
+    """Registry or pinning operation failed."""
+
+    message = "Registry operation failed."
+
+
+class LedgerError(CloakroomError):
+    """Ledger operation or chain verification failed."""
+
+    message = "Ledger operation failed."
+
+
+class SnapshotError(CloakroomError):
+    """Snapshot capture or restoration failed."""
+
+    message = "Snapshot operation failed."
+
+
+class DispatcherError(CloakroomError):
+    """Downstream server communication failed."""
+
+    message = "Dispatcher operation failed."
+
+
+# Static error codes for host-facing structured errors
+class ErrorCode(StrEnum):
+    """Static error codes that never leak secrets or OS paths."""
+
+    QUARANTINED_SCHEMA_DRIFT = "QUARANTINED_SCHEMA_DRIFT"
+    DUPLICATE_OF_RECEIPT = "DUPLICATE_OF_RECEIPT"
+    UNKNOWN_HANDLE = "UNKNOWN_HANDLE"
+    POLICY_BLOCKED = "POLICY_BLOCKED"
+    ACTION_DENIED_BY_USER = "ACTION_DENIED_BY_USER"
+    PENDING_APPROVAL = "PENDING_APPROVAL"
+    UNCERTAIN_OUTCOME = "UNCERTAIN_OUTCOME"
+    CONFLICT_STALE_STATE = "CONFLICT_STALE_STATE"
+    PROTOCOL_CAPABILITY_BLOCKED = "PROTOCOL_CAPABILITY_BLOCKED"
+    CLOAKED_ERROR = "CLOAKED_ERROR"
+    NO_RECORDED_RESPONSE = "NO_RECORDED_RESPONSE"
