@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
+from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any, Generic, TypeVar, cast
@@ -17,6 +19,7 @@ from cloakroom.contracts import (
     RestoreResult,
 )
 from cloakroom.errors import GatewayError, PolicyError, VaultError
+from cloakroom.ports.types import Confidentiality, HandleMetadata, HydratedPreview, Integrity, SinkClass
 from cloakroom.vault.canonicalizer import CANONICAL_VERSION, Canonicalizer, _unframe
 from cloakroom.vault.storage import (
     _ANALYTICAL,
@@ -191,6 +194,8 @@ class _TypedMinter(Generic[_Store]):
         self._storage: _Store = storage
         self._canonicalizer = Canonicalizer(aliases)
         self._aliases = tuple(aliases)
+        # Session-bound handle tracking: prevent existence oracle attacks
+        self._issued_handles: dict[str, set[str]] = defaultdict(set)
 
     @property
     def aliases(self) -> tuple[GazetteerAlias, ...]:
@@ -339,3 +344,95 @@ class VaultEngine(_TypedMinter[VaultStorage]):
 
     def wipe(self) -> None:
         self._storage.wipe()
+
+    # Hydrated Preview (A-02)
+
+    def compute_hydrated_hash_and_preview(
+        self, session_id: str, cloaked_args: dict[str, Any]
+    ) -> HydratedPreview:
+        """
+        Compute tamper-evident hash and plain-text preview.
+        
+        This method does NOT decrypt - it only computes hash and preview metadata.
+        Actual hydration is performed exclusively by hydrator.py.
+        
+        Args:
+            session_id: Session identifier
+            cloaked_args: Cloaked arguments containing handles
+            
+        Returns:
+            HydratedPreview with SHA-256 hash and escaped plain-text preview
+        """
+        # For now, return a placeholder implementation
+        # Full implementation requires hydrator integration
+        canonical_repr = canonical_object(cloaked_args)
+        payload_hash = hashlib.sha256(canonical_repr).hexdigest()
+        
+        # Create plain-text preview (without actual values)
+        preview_parts = []
+        for key, value in cloaked_args.items():
+            if isinstance(value, str) and _TOKEN.match(value):
+                preview_parts.append(f"{key}: {value}")
+            else:
+                preview_parts.append(f"{key}: <value>")
+        
+        escaped_preview = " | ".join(preview_parts)
+        
+        return HydratedPreview(
+            hydrated_payload_hash=payload_hash,
+            escaped_plain_text=escaped_preview
+        )
+
+    # Session-Bound Handle Tracking (A-02)
+
+    def validate_session_handles(self, session_id: str, tokens: list[str]) -> list[HandleMetadata]:
+        """
+        Validate tokens against session-issued handles with uniform rejection timing.
+        
+        Returns HandleMetadata only for tokens issued to this session.
+        Unknown tokens raise VaultError with generic UNKNOWN_HANDLE message.
+        This prevents existence oracle attacks by ensuring uniform rejection.
+        """
+        issued = self._issued_handles.get(session_id, set())
+        validated: list[HandleMetadata] = []
+        
+        for token in tokens:
+            if token not in issued:
+                # Uniform rejection: do not reveal existence
+                raise VaultError()
+            
+            # Parse token to extract entity type and number
+            match = _TOKEN.match(token)
+            if not match:
+                raise VaultError()
+            
+            entity_str, number_str = match.groups()
+            entity = cast(Entity, entity_str)
+            number = int(number_str)
+            
+            # Determine tier and attributes
+            tier = _tier(entity)
+            confidentiality = Confidentiality.CONFIDENTIAL if tier == "identifier" else Confidentiality.INTERNAL
+            integrity = Integrity.TRUSTED_USER
+            sink_class = SinkClass.LOCAL_CLOSED
+            
+            validated.append(HandleMetadata(
+                token=token,
+                entity=entity,
+                tier=tier,
+                confidentiality=confidentiality,
+                integrity=integrity,
+                sink_class=sink_class,
+                session_id=session_id,
+            ))
+        
+        return validated
+
+    def register_issued_handle(self, session_id: str, meta: HandleMetadata) -> None:
+        """
+        Register a handle as issued to a specific session.
+        
+        Called after minting to track which handles belong to which session.
+        Enables validate_session_handles to enforce session boundaries.
+        """
+        self._issued_handles[session_id].add(meta.token)

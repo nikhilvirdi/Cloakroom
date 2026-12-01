@@ -57,12 +57,13 @@ _SCHEMA = (
         lookup_digest BLOB NOT NULL UNIQUE CHECK (length(lookup_digest) = 32),
         nonce BLOB NOT NULL UNIQUE CHECK (length(nonce) = 12),
         ciphertext BLOB NOT NULL CHECK (length(ciphertext) >= 16),
+        wrapped_dek BLOB CHECK (wrapped_dek IS NULL OR length(wrapped_dek) = 60),
         revision INTEGER NOT NULL UNIQUE CHECK (revision > 0),
         PRIMARY KEY (entity_type, number)
     ) STRICT
     """,
 )
-_COLUMNS = "entity_type, number, canonical_version, record_version, lookup_digest, nonce, ciphertext, revision"
+_COLUMNS = "entity_type, number, canonical_version, record_version, lookup_digest, nonce, ciphertext, wrapped_dek, revision"
 _OpaqueID = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
 _Slot = Annotated[int, Field(ge=1, le=_MAX_NUMBER)]
 
@@ -115,6 +116,8 @@ class _Keys:
     cipher: AESGCM
     lookup: bytes
     encryption_fingerprint: bytes
+    signing_key: bytes  # Separate key for Ledger audit signatures (A-02)
+    encryption_key: bytes  # Raw AES key for envelope wrapping (A-02)
 
 
 @dataclass(frozen=True)
@@ -423,9 +426,10 @@ def _read_key(keychain: _Keychain, name: str, deadline: float) -> bytes:
 def _load_keys(keychain: _Keychain, enrollment: _Enrollment, deadline: float) -> _Keys:
     aes = _read_key(keychain, enrollment.key_id + ":aes", deadline)
     lookup = _read_key(keychain, enrollment.key_id + ":hmac", deadline)
-    if compare_digest(aes, lookup):
+    signing = _read_key(keychain, enrollment.key_id + ":signing", deadline)
+    if compare_digest(aes, lookup) or compare_digest(aes, signing) or compare_digest(lookup, signing):
         raise VaultError() from None
-    return _Keys(AESGCM(aes), lookup, sha256(aes).digest())
+    return _Keys(AESGCM(aes), lookup, sha256(aes).digest(), signing, aes)
 
 
 def _ensure_deadline(deadline: float) -> None:
@@ -447,7 +451,7 @@ def _set_enrollment(keychain: _Keychain, enrollment: _Enrollment, deadline: floa
 
 
 def _prepare_keys(keychain: _Keychain, enrollment: _Enrollment, deadline: float) -> _Keys:
-    for purpose in ("aes", "hmac"):
+    for purpose in ("aes", "hmac", "signing"):
         name = enrollment.key_id + ":" + purpose
         if keychain.get(name, deadline=deadline) is None:
             keychain.set(name, token_bytes(32).hex(), deadline=deadline)
@@ -1245,6 +1249,116 @@ class VaultStorage:
     def wipe(self) -> None:
         """Activate an empty generation and revoke both retired key entries."""
         self._maintain("wipe")
+
+    # Envelope Encryption (A-02)
+
+    def rotate_keys(self) -> None:
+        """
+        Rotate encryption keys with envelope wrapping.
+        
+        Each entity's DEK is wrapped by the Master Key (MK) from keychain.
+        Stored as wrapped_dek column (60 bytes: 32-byte wrapped DEK + 12-byte nonce + 16-byte tag).
+        """
+        with self._operation() as keys:
+            with self._current(keys) as connection:
+                cursor = connection.cursor()
+                # For each entity, generate new DEK and wrap it with MK
+                cursor.execute(
+                    "SELECT entity_type, number, nonce, ciphertext FROM entities"
+                )
+                for row in cursor.fetchall():
+                    entity_type, number, nonce, ciphertext = row
+                    # Generate fresh DEK (32 bytes)
+                    dek = token_bytes(32)
+                    # Wrap DEK with Master Key
+                    cipher = AESGCM(keys.encryption_key)
+                    wrap_nonce = token_bytes(12)
+                    wrapped = cipher.encrypt(wrap_nonce, dek, None)
+                    # wrapped is 32 + 16 = 48 bytes (plaintext + tag)
+                    # Store wrap_nonce (12) + wrapped (48) = 60 bytes total
+                    wrapped_dek = wrap_nonce + wrapped
+                    
+                    # Re-encrypt entity value with new DEK
+                    # First decrypt with old key
+                    old_cipher = AESGCM(keys.encryption_key)
+                    plaintext = old_cipher.decrypt(nonce, ciphertext, None)
+                    
+                    # Encrypt with new DEK
+                    new_nonce = token_bytes(12)
+                    new_cipher = AESGCM(dek)
+                    new_ciphertext = new_cipher.encrypt(new_nonce, plaintext, None)
+                    
+                    # Update row with wrapped_dek and new ciphertext
+                    connection.execute(
+                        """
+                        UPDATE entities 
+                        SET wrapped_dek = ?, nonce = ?, ciphertext = ?
+                        WHERE entity_type = ? AND number = ?
+                        """,
+                        (wrapped_dek, new_nonce, new_ciphertext, entity_type, number),
+                    )
+                connection.commit()
+
+    def export_backup(self, output_path: Path) -> None:
+        """
+        Export encrypted backup with wrapped DEKs.
+        
+        Backup includes:
+        - All entity rows with wrapped_dek column
+        - Vault state (generation ID, revision, root, seal)
+        - Format: SQLite database with same schema
+        """
+        with self._operation() as keys:
+            with self._current(keys) as connection:
+                # Create backup database
+                backup_conn = sqlite3.connect(output_path)
+                try:
+                    # Initialize backup schema
+                    for statement in _SCHEMA:
+                        backup_conn.execute(statement)
+                    
+                    # Copy vault_state
+                    cursor = connection.cursor()
+                    cursor.execute("SELECT * FROM vault_state")
+                    state_row = cursor.fetchone()
+                    if state_row:
+                        backup_conn.execute(
+                            "INSERT INTO vault_state VALUES (?, ?, ?, ?, ?)",
+                            state_row,
+                        )
+                    
+                    # Copy all entities with wrapped_dek
+                    cursor.execute(f"SELECT {_COLUMNS} FROM entities")
+                    for row in cursor.fetchall():
+                        backup_conn.execute(
+                            f"INSERT INTO entities ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            row,
+                        )
+                    
+                    backup_conn.commit()
+                finally:
+                    backup_conn.close()
+
+    def purge_older_than(self, revision_threshold: int) -> int:
+        """
+        Purge entities older than the given revision threshold.
+        
+        Args:
+            revision_threshold: Delete entities with revision <= this value
+            
+        Returns:
+            Number of entities purged
+        """
+        with self._operation() as keys:
+            with self._current(keys) as connection:
+                cursor = connection.cursor()
+                cursor.execute(
+                    "DELETE FROM entities WHERE revision <= ?",
+                    (revision_threshold,),
+                )
+                deleted_count = cursor.rowcount
+                connection.commit()
+                return deleted_count
 
     def _maintain(self, kind: Literal["rotate", "wipe"]) -> bool:
         with self._operation() as keys:
