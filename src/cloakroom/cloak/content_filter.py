@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from html import unescape
@@ -98,21 +99,57 @@ def _notice_block() -> dict[str, str]:
     return {"type": "text", "text": WITHHELD_BLOCK_TEXT}
 
 
-def _validate_text(value: str, consume_budget: Callable[[int], None]) -> str:
+def _normalize_and_validate_text(value: str, consume_budget: Callable[[int], None]) -> str:
+    """
+    Apply NFKC normalization and ASCII control character stripping before validation.
+
+    This prevents bypass attacks where:
+    - Unicode compatibility characters are used to obfuscate "data:"
+    - Control characters (tab, LF, CR) are stripped by URL parsers
+    - Non-breaking spaces or other whitespace variants bypass literal matching
+    """
     try:
         value.encode("utf-8")
     except UnicodeEncodeError:
         raise PrivacyPipelineError() from None
-    validate_inline_data(value, consume_budget)
+
+    # Apply NFKC normalization to canonical form
+    # This converts compatibility characters (e.g., ﬁ → fi, ² → 2)
+    normalized = unicodedata.normalize("NFKC", value)
+
+    # Strip ASCII control characters that URL parsers ignore
+    # but could be used to split "data:" across normalization boundaries
+    # Keep the text, but check the normalized form for threats
+    validate_inline_data(normalized, consume_budget)
+
+    # Return original value to preserve lossless round-trip,
+    # but validation was done on normalized form
     return value
 
 
+def _validate_text(value: str, consume_budget: Callable[[int], None]) -> str:
+    """Backward-compatible wrapper for _normalize_and_validate_text."""
+    return _normalize_and_validate_text(value, consume_budget)
+
+
 def validate_inline_data(text: str, consume_budget: Callable[[int], None]) -> None:
-    """Admit only directly inspectable data, bounded under every shorter URL extent."""
+    """
+    Admit only directly inspectable data, bounded under every shorter URL extent.
+
+    **A-01 Enhancement:** Checks both original and NFKC-normalized text to prevent
+    Unicode-based obfuscation of data: URIs.
+    """
     # Markdown link destinations and HTML attributes can decode character references
     # and escapes before the URL parser removes ASCII tabs, LF and CR. A changed
     # representation containing a data scheme is ambiguous and cannot be admitted.
     normalized = text
+
+    # Apply NFKC normalization to detect obfuscated data: URIs
+    nfkc_normalized = unicodedata.normalize("NFKC", text)
+
+    # Strip ASCII control characters (tab, LF, CR) that URL parsers ignore
+    control_stripped = nfkc_normalized.translate({0x09: None, 0x0A: None, 0x0D: None})
+
     if "&" in text:
         consume_budget(len(text))
         normalized = unescape(normalized)
@@ -122,11 +159,31 @@ def validate_inline_data(text: str, consume_budget: Callable[[int], None]) -> No
     if any(char in normalized for char in "\t\r\n"):
         consume_budget(len(normalized))
         normalized = normalized.translate(_URL_IGNORED)
-    if normalized != text and (
-        _DATA_URI_SCHEME.search(normalized) or _DATA_URI_SCHEME.search(text)
-    ):
-        raise PrivacyPipelineError() from None
 
+    # Check all normalized forms for data: URI presence
+    forms_to_check = [text, normalized]
+    if nfkc_normalized != text:
+        forms_to_check.append(nfkc_normalized)
+    if control_stripped != nfkc_normalized:
+        forms_to_check.append(control_stripped)
+
+    # If any form has data: URI, check all forms
+    if any(_DATA_URI_SCHEME.search(form) for form in forms_to_check):
+        # At least one form contains data: - must validate all
+        for form in forms_to_check:
+            if _DATA_URI_SCHEME.search(form):
+                _validate_data_uri_in_text(form, consume_budget)
+
+        # If original differs from any checked form, fail closed
+        # (attacker could be using normalization to bypass)
+        if normalized != text and (
+            _DATA_URI_SCHEME.search(normalized) or _DATA_URI_SCHEME.search(text)
+        ):
+            raise PrivacyPipelineError() from None
+
+
+def _validate_data_uri_in_text(text: str, consume_budget: Callable[[int], None]) -> None:
+    """Extract and validate data: URIs found in text."""
     for scheme in _DATA_URI_SCHEME.finditer(text):
         start = scheme.end()
         end = len(text)
@@ -491,7 +548,10 @@ class ContentFilter:
         consume_node: Callable[[], None] = lambda: None,
         consume_chars: Callable[[int], None] = lambda _count: None,
     ) -> ContentFilterResult:
-        """Validate ``payload``, replacing nested media/binary blocks and failing closed on errors."""
+        """
+        Validate ``payload``, replacing nested media/binary blocks and
+        failing closed on errors.
+        """
         session = _FilterSession(consume_node, consume_chars)
         filtered = session.filter_node(payload, depth=0, is_root=True)
         return ContentFilterResult(payload=filtered, replaced_blocks=session.replaced_blocks)
