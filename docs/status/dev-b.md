@@ -25,8 +25,8 @@
 **Description:** Implement snapshot capture and rollback
 
 #### B-04: cloakd Gateway & Protocol
-**Status:** NOT STARTED  
-**Branch:** —  
+**Status:** UNIT TESTED  
+**Branch:** feature/dev-b/b04-daemon-shim-gateway  
 **Description:** Implement daemon gateway with stdio shim
 
 ### Stage 3: Control Room & Pack
