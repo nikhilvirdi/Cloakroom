@@ -1,0 +1,26 @@
+{
+  "claims": [
+    {
+      "claim_ref": "CLM-2026-00417",
+      "patient_name": "Ananya Sharma",
+      "provider": "Lakeview General Hospital",
+      "billed_rupees": 48500,
+      "status": "SUBMITTED",
+      "note": "Insurer covered Rs 45,000 directly."
+    }
+  ],
+  "payments": [
+    {
+      "claim_ref": "CLM-2026-00417",
+      "paid_rupees": 3500,
+      "paid_on": "2026-03-02",
+      "account_no": "50100234567890"
+    },
+    {
+      "claim_ref": "CLM-2026-00417",
+      "paid_rupees": 48500,
+      "paid_on": "2026-03-06",
+      "account_no": "50100234567890"
+    }
+  ]
+}

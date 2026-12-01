@@ -1,0 +1,14 @@
+Northstar Health Insurance  (fictional)
+Claim settlement note
+
+Claim:           CLM-2026-00417
+Policy holder:   Ananya Sharma
+Policy number:   POL-77120934
+
+Hospital bill submitted:                    Rs 48,500
+Covered by the policy:                      Rs 45,000
+Patient co-payment (due at admission):      Rs  3,500
+
+The co-payment of Rs 3,500 was collected from the patient at admission on 2026-03-02.
+The hospital must not collect it again at discharge. Any amount collected twice is
+refundable to the patient on request.

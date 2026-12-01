@@ -1,0 +1,20 @@
+LAKEVIEW GENERAL HOSPITAL  (fictional)
+Itemised discharge bill
+
+Patient:        Ananya Sharma
+Record number:  MRN-204518
+Admission:      2026-03-02
+Discharge:      2026-03-06
+Contact:        ananya.sharma@example.test, +91 90000 00001
+Insurer ref:    CLM-2026-00417
+
+Item                               Qty    Rate (Rs)    Amount (Rs)
+Room charges (semi-private)          4        4,000         16,000
+Surgeon fee                          1       18,000         18,000
+Pharmacy                             1        6,500          6,500
+Diagnostics                          1        5,000          5,000
+Consumables                          1        3,000          3,000
+
+TOTAL BILLED                                                48,500
+
+Payment instructions: transfer to account 50100234567890, Lakeview General Hospital.
