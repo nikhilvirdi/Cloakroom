@@ -414,16 +414,18 @@ class VaultEngine(_TypedMinter[VaultStorage]):
             tier = _tier(entity)
             confidentiality = Confidentiality.CONFIDENTIAL if tier == "identifier" else Confidentiality.INTERNAL
             integrity = Integrity.TRUSTED_USER
-            sink_class = SinkClass.LOCAL_CLOSED
+            # For A-02: origin_entry_id placeholder until ledger integration (B-track)
+            # In production, this would be populated from the minting ledger entry
+            origin_entry_id = f"vault_mint_{session_id}_{token}"
             
             validated.append(HandleMetadata(
-                token=token,
-                entity=entity,
-                tier=tier,
+                handle_token=token,
+                session_id=session_id,
+                entity_type=entity,
                 confidentiality=confidentiality,
                 integrity=integrity,
-                sink_class=sink_class,
-                session_id=session_id,
+                origin_entry_id=origin_entry_id,
+                allowed_sinks=frozenset([SinkClass.LOCAL_CLOSED]),
             ))
         
         return validated
@@ -435,4 +437,4 @@ class VaultEngine(_TypedMinter[VaultStorage]):
         Called after minting to track which handles belong to which session.
         Enables validate_session_handles to enforce session boundaries.
         """
-        self._issued_handles[session_id].add(meta.token)
+        self._issued_handles[session_id].add(meta.handle_token)
