@@ -129,11 +129,15 @@ Merged into `integration` with `--no-ff`, in order A-06 (`3b283c4`) then B-07 (`
 
 **Gates (Windows).** `ruff check`, `ruff format --check`, `mypy src`, `mypy tests` and the four import-linter contracts pass. `pytest tests/unit tests/security tests/integration -W error`: 994 passed, 7 skipped (baseline 950 passed, 7 skipped), 0 new failures. `uv build` succeeds with `uv_build` installed in the venv and `--no-build-isolation`; the isolated build fails on this machine with a Windows file-lock error in uv's cache (environment, not code). A fresh venv built from hash-locked runtime and dev requirements plus the built wheel ran the Medical Bill end-to-end test three times, 5 of 5 stages passing each time.
 
-**Known flaky test.** `tests/unit/test_paperwork_servers.py` has intermittently timed out on the scripted host's fixed 5 s read while a server cold-starts, twice under full-suite load (once in `test_inbox_...`, once in `test_documents_server_happy_path`). It passes alone and in the exact baseline command. It is Dev B's, and it is not fixed.
+**Post-C-04 follow-ups (local branch `fix/c04-followups`, not yet merged or pushed)**
+- *Flaky test fixed.* The scripted host's first request (`initialize`) now has a 30 s start-up allowance; other requests keep 5 s. Reproduced first: six parallel runs of `test_paperwork_servers.py` failed 7 to 9 tests each with the old harness and passed 26 of 26 with the fix.
+- *Tainted-session rule kept* by the user's decision (ADR in `docs/DECISIONS.md`); it costs 5 approvals in a six-call benign workflow.
+- *Latency gap explained, not fixed.* R0 median latency grows linearly with the number of calls already made (about 464 ms for calls 1 to 50, about 3280 ms for calls 251 to 300, on a quiet machine), roughly 10 ms per prior call. A profile of late calls shows about 44% of time in the ledger re-verifying the whole signed chain on every transaction (`ledger/store.py` `_require_chain`, 8 times per call) and about 31% in the vault re-deriving its integrity roots over all entities (`vault/storage.py` `_check_inventory` and `_issued_root`); shares are from a profiler run and approximate. Both checks are deliberate tamper checks, so changing them is a security-relevant decision for Dev B and Dev A, awaiting the user's decision. The committed latency figures reflect this growth and are not a steady-state cost.
+- *Export scanner built on the engine.* `cloak replay export` now also runs the cloak engine's detectors and gazetteer over the export (`EngineScanner` in `pipeline/replay_support.py`). Replaying a live agent through `compose_pipeline` (re-cloaking hydrated arguments) is still not built.
 
 **Open items carried forward**
 - Everything listed under Gate 3, plus: the replay virtual server compares cloaked arguments, so replaying a live agent through `compose_pipeline` is not wired; the export has no scanner built on the cloak engine's tripwire.
-- The latency figures are one Windows run; a smoke run on the same machine gave much lower medians and the cause is not established.
+- The committed latency figures include the per-call growth described above and are not a steady-state cost.
 - Windows only. POSIX and macOS checks are skipped and unrun.
 
 ---

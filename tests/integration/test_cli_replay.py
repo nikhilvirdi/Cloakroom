@@ -289,3 +289,26 @@ def test_export_from_a_real_ledger_is_cloaked_and_refuses_leaks_and_overwrites(
         str(tmp_path / "x.json"),
     )
     assert code == 1 and "No ledger" in err
+
+
+def test_engine_scanner_flags_real_identifiers_and_passes_placeholders() -> None:
+    from cloakroom.cloak import Gazetteer as GazetteerMatcher
+    from cloakroom.configuration.models import Gazetteer as GazetteerConfig
+    from cloakroom.pipeline.replay_support import EngineScanner
+
+    matcher = GazetteerMatcher.from_config(
+        GazetteerConfig.model_validate({"self": {"names": ["Ananya Sharma"]}})
+    )
+    scanner = EngineScanner(matcher)
+    assert any("EMAIL" in kind for kind in scanner.find("write to ananya.sharma@example.test"))
+    assert scanner.find("PAN ABCDE1234F on file") == ["detector:GOVID"]
+    assert scanner.find("call +91 90000 00001") == ["detector:PHONE"]
+    assert scanner.find("Ananya Sharma owes money") == ["gazetteer:PERSON"]
+    clean = [
+        "[ACCT_1] owes [PERSON_2] at [EMAIL_3]",
+        '{"path": "hospital_bill.txt", "content": "Total billed Rs 48,500"}',
+        "claim CLM-2026-00417 submitted 2026-03-02",
+    ]
+    for text in clean:
+        assert scanner.find(text) == [], text
+    assert EngineScanner().find("no gazetteer, no names") == []

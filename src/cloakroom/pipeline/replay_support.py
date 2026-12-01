@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from cloakroom.cloak import Detector
+from cloakroom.cloak import Gazetteer as GazetteerMatcher
 from cloakroom.configuration import load_configuration
 from cloakroom.configuration.models import Gazetteer
 from cloakroom.configuration.paths import RuntimePaths
@@ -54,8 +56,38 @@ def protected_values(config_dir: Path | None) -> list[str]:
     return values
 
 
+class EngineScanner:
+    """The cloak engine's own detectors and gazetteer, used as an export scanner.
+
+    The built-in detectors find identifiers by shape and checksum (email, phone, PAN, IFSC,
+    card and Aadhaar numbers, keys). The gazetteer finds the values the user listed, aliases
+    included. Findings are reported by kind only. Placeholders such as ``[ACCT_1]`` are not
+    identifiers and pass. The live vault is deliberately not consulted: an offline export has
+    no business reading stored private values.
+    """
+
+    def __init__(self, gazetteer: GazetteerMatcher | None = None) -> None:
+        self._detector = Detector()
+        self._gazetteer = gazetteer
+
+    def find(self, text: str) -> list[str]:
+        kinds = {
+            f"detector:{hit.entity_type}"
+            for hit in self._detector.detect_all(text, should_mask=lambda _entity: True)
+        }
+        if self._gazetteer is not None:
+            kinds |= {f"gazetteer:{span.entity_type}" for span in self._gazetteer.scan(text)}
+        return sorted(kinds)
+
+
 def scanners_for(config_dir: Path | None) -> tuple[SecretScanner, ...]:
-    return default_scanners(protected_values(config_dir))
+    """Known protected strings, shape checks, and the engine's detectors and gazetteer."""
+    gazetteer = None
+    if config_dir is not None:
+        gazetteer = GazetteerMatcher.from_config(
+            load_configuration(config_dir=config_dir).gazetteer
+        )
+    return (*default_scanners(protected_values(config_dir)), EngineScanner(gazetteer))
 
 
 def ledger_entries(ledger_db: Path) -> list[WalEntry]:

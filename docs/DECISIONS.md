@@ -167,7 +167,7 @@ The nine-stage pipeline needs to read the signed ledger in ways the frozen `Ledg
 ### Host-facing surface (Native Passthrough)
 - Downstream tools are listed as `server_id.tool_name`; server ids use letters, digits, `_` and `-` only. `tx_begin`, `tx_undo` and `inspect_status` are reserved meta-tool names. Tools whose pin is quarantined are not listed and never dispatch.
 - Errors the host can act on use the static codes from `errors.ErrorCode`. `PENDING_APPROVAL` is a tool-level error result with `structuredContent.approval_id`, not a JSON-RPC error. `CONFLICT_STALE_STATE` is a tool-level error with a `cloak://tx/{id}/diff` reference.
-- Only results of reads (R0/R1) and resource reads taint a session. The fixed confirmation of a local write does not. `tx_begin` never resets taint. Tainted sessions fall through to `REQUIRE_APPROVAL` for local reads too (Dev A: confirm this is intended).
+- Only results of reads (R0/R1) and resource reads taint a session. The fixed confirmation of a local write does not. `tx_begin` never resets taint. Tainted sessions fall through to `REQUIRE_APPROVAL` for local reads too (kept by the user's decision; see Post-MVP follow-up decisions).
 - Results are escaped (`escape_untrusted_text`), cloaked and recorded with `record_cloaked_result`. The conflict diff is cloaked before it can reach the host and contains no raw paths.
 
 ### Snapshots and undo (Dev B)
@@ -204,6 +204,13 @@ The nine-stage pipeline needs to read the signed ledger in ways the frozen `Ledg
 - **`cloak replay`** has three subcommands. `export` writes a cloaked cassette from a ledger (scanners: known protected values from the gazetteer if `--config-dir` is given, email shapes, and digit runs of nine or more; any hit refuses the whole export). `strict` and `diff` replay a second cassette's calls, in order, against a recording (`--against`). Both exit non-zero when the replayed run regressed: any divergence for `strict`; any unseen call or a positive policy-violation delta for `diff`. The glue is `pipeline/replay_support.py`; `replay/` stays free of feature imports.
 - **Benchmark results** are committed as the raw outputs of `benchmarks/eval_security_privacy.py` and `benchmarks/eval_transactions_latency.py`. The scripts refuse to write under `benchmarks/results/`, so Dev C runs them to a scratch path and copies the files. The latency script counts failed samples by error code and leaves them out of the percentiles instead of aborting.
 - **`uv build` needs `uv_build` installed in the venv on this machine** and is run with `--no-build-isolation`, because the isolated build fails extracting its backend into uv's cache with a Windows file-lock error (os error 32). This is an environment workaround; `pyproject.toml` and `uv.lock` are unchanged.
+
+## Post-MVP follow-up decisions
+
+**Status:** accepted by the user after C-04. **Owner:** Dev C records; Dev A owns the policy engine.
+
+- **The tainted-session rule is kept.** Once a session has read untrusted content, every later call that is not an explicitly allowed case needs approval, including local `R0` reads. The cost is measured, not hidden: a benign six-call workflow needed five approvals (`tests/security/test_redteam_suite.py`). The rule is the safer default and is not changed for the MVP. Relaxing it (for example allowing local reads while still gating writes, `R4` and open-world sinks) would need a new decision, a change in `policy/engine.py`, and a passing red-team suite.
+- **The scripted host gives its first request a 30 s start-up allowance.** Ordinary requests keep the 5 s limit. The first request waits for a freshly spawned server to import its stack, which exceeded 5 s under load and made `tests/unit/test_paperwork_servers.py` fail intermittently. Under six parallel runs the old harness failed 7 to 9 tests per run; with the change all runs passed.
 
 ## Decisions requiring verification
 

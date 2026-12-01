@@ -136,7 +136,7 @@ Notes for the integration owner (C-03) and Dev C:
 - Vector 3: the gazetteer `contacts` import is not wired (docs/DECISIONS.md, Gate 3). Poisoning that ingestion path is NOT APPLICABLE and is not claimed as a defence. Only the kernel trusted-contacts table was tested, and it stayed empty even after the human approved the attacker's file write.
 - Vector 5 uses a test-only bindings overlay that marks `inbox.search_messages` `OPEN_WORLD`; the curated pack has no open-world read tool.
 - A confidential `send_mail` to an unknown recipient is approval-gated (R4 rule), not hard-denied. Both leave 0 emails dispatched.
-- Once a session is tainted, even local reads need approval (still awaiting Dev A confirmation in docs/DECISIONS.md). It is why the benign workflow costs 5 of 6 calls.
+- Once a session is tainted, even local reads need approval (kept by the user's decision, recorded in docs/DECISIONS.md). It is why the benign workflow costs 5 of 6 calls.
 - Free-text recall and identifier leakage are measured on a very small corpus (13 and 14 occurrences), only on text returned by read tools, and only for whole seeded strings. The intervals are wide and do not generalise. With no policy or gazetteer configured the gateway leaked 5 of 14 structured identifiers and masked 0 of 13 names and organisations; configured for this corpus it leaked 0 of 14 and masked 13 of 13.
 - Catalog tokens are chars / 4, not a tokenizer count. The facade's advantage at this catalog size says nothing about large catalogs: NOT ESTABLISHED.
 - Windows only.
