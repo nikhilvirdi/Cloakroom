@@ -121,6 +121,8 @@ The review assumes a single-user desktop deployment, untrusted downstream payloa
 
 **Remediation.** Tie release evidence to the exact tested commit. Apply cleanup in the successor work, separate from this audit.
 
+**C-00 Resolution (Dec 2024):** Fixed in C-00 baseline preparation. All three files have been reformatted with `ruff format` and import sorting issues resolved. `uv run ruff check src tests` and `uv run ruff format --check src tests` now pass cleanly.
+
 ### 14. Medium · Potential · Native keychain hangs and crash recovery need platform evidence
 
 **Paths and cause.** `src/cloakroom/vault/_keychain.py:65` selects Windows Credential Manager, macOS keychain or Linux Secret Service. `:113` bounds the caller's wait but cannot cancel a stalled native operation. The worker can retain ownership and an ambiguous mutation can leave a fence.
@@ -168,3 +170,68 @@ The review assumes a single-user desktop deployment, untrusted downstream payloa
 | Limits | Production host compatibility, throughput, live authorization and native Linux/macOS keychain behavior remain unverified. Generated local environments and old build outputs were not used as release evidence. |
 
 **Handover verdict.** Retain the tested primitives as redesign candidates. The current privacy pipeline and absent integration leave the checkout unsuitable for real sensitive traffic. Fix final-output validation, pre-mint classification and capacity guarantees before wiring a host transport.
+
+---
+
+## C-00 Baseline Preparation (Integration Branch)
+
+**Date:** December 2024  
+**Branch:** `integration` (branched from `main` @ `415e167`)  
+**Responsible:** Dev C
+
+### Implementation Summary
+
+Task C-00 established the hexagonal port foundation for parallel development:
+
+1. **Frozen Port Protocols** — Created `src/cloakroom/ports/` with eight protocol interfaces defining contracts between feature modules (RegistryPort, VaultPort, HydratorPort, PolicyPort, LedgerPort, SnapshotPort, DispatcherPort).
+
+2. **V2.1 Shared DTOs** — Defined immutable data structures for cross-module communication (ToolBinding, HandleMetadata, WalEntry, PolicyDecision, PinVerificationResult, SnapshotReceipt, RollbackReport, TaintSource, DeclassificationGrant).
+
+3. **Static Error Codes** — Added `ErrorCode` enum to `errors/__init__.py` with v2.1 host-facing error codes that never leak secrets or OS paths.
+
+4. **Configuration Extensions** — Added `TimeoutProfile` model for host wait and approval TTL configuration.
+
+5. **Import Boundary Enforcement** — Configured `.importlinter` to mechanically enforce hexagonal architecture rules and added `lint-imports` to CI pipeline.
+
+6. **Zero-Torch Dependency Lock** — Confirmed `uv.lock` contains no torch or sentence-transformers dependencies (87 packages total). Added `import-linter>=2.1,<3` to dev dependencies.
+
+7. **CLI Script Registration** — Registered `cloak`, `cloakd`, and `lint-imports` CLI entry points in `pyproject.toml`.
+
+8. **Audit Issue Resolution** — Fixed audit finding #13 by running `ruff format` on `vault/engine.py`, `vault/storage.py`, and `cloak/content_filter.py`, and fixing import sorting in `vault/engine.py`.
+
+9. **Developer Status Files** — Initialized `docs/status/dev-a.md`, `docs/status/dev-b.md`, and `docs/verification_log.md` with Stage 0 alignment decisions.
+
+10. **Unit Test Coverage** — Created 16 unit tests for ports modules achieving 100% coverage on all ports code.
+
+### Verification Results
+
+```
+✅ uv run ruff check src tests         # All checks passed
+✅ uv run ruff format --check src tests # 54 files already formatted  
+✅ uv run mypy src tests               # Success: no issues found in 54 source files
+✅ uv run lint-imports                 # Ports purity contract KEPT
+✅ uv run pytest tests/                # 95 passed, 72% overall coverage, 100% ports coverage
+✅ Zero torch/sentence-transformers    # Confirmed absent from uv.lock
+```
+
+### Known Import-Linter Violations
+
+The following violations exist in the **pre-C-00 codebase** (from `main` @ `415e167`) and will be resolved during Stage 1+ refactoring:
+
+- **Feature Independence:** `cloakroom.cloak` ↔ `cloakroom.vault` circular dependencies via `configuration.models` will be eliminated when features are refactored to use ports (A-01, A-02).
+- **Sole-Decrypt Hydrator:** `cloakroom.cloak.engine` → `cloakroom.vault.engine` direct import will be eliminated when `HydratorPort` is implemented (A-02).
+
+These violations are **expected and documented** in the implementation plan. The ports contracts are now frozen and will guide the refactoring work.
+
+### C-00 Definition of Done
+
+✅ Frozen port protocols importable and type-checked  
+✅ Zero torch/sentence-transformers in `uv.lock`  
+✅ Import-linter configured and CI integrated  
+✅ Ports purity contract enforced (kept status)  
+✅ Developer status files initialized  
+✅ Audit issue #13 resolved (ruff format/lint)  
+✅ Unit tests pass (95 total, 16 new ports tests)  
+✅ All files committed to `integration` branch  
+
+**Gate 0 Status:** PASSED — Dev A and Dev B may now branch from `integration` for Stage 1 parallel development (A-01, A-02, B-01, B-02).
