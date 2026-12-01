@@ -55,11 +55,19 @@ Merged into `integration` with `--no-ff`, in order A-03, A-04, B-03, B-04; `lint
 - A-03/A-04 merged unformatted and with one nested `if`; fixed mechanically in a style-only commit.
 - B-03: the ledger gives each transition its own `entry_id`, so snapshot manifests are now bound to the recorded payload hash and pre-checksum instead of `entry_id`.
 
-**Deferred**
-- `LedgerPort` has no `check_inflight_retry`, so the pipeline types the ledger as `LedgerStore`. Add it to the port in a contract-change commit.
-- Undo history is held per session in memory. A restarted daemon cannot undo earlier transactions until the ledger exposes a by-transaction query.
-- `.importlinter` independence contract does not yet list `registry` or `snapshots`.
-- Deferred approval resumes only while the daemon keeps the challenge in memory.
+**Follow-up fixes after Gate 2** (each its own commit on `integration`)
+- `LedgerPort` gained `check_inflight_retry`, `get_entry`, `open_approvals`, `committed_r2_entries`, and `rebind_prepared` (ADR in `docs/DECISIONS.md`); the pipeline is typed against the port again.
+- Undo history now comes from the signed ledger, so `tx_undo` works after a daemon restart. A host can only undo its own session's actions; an empty history reports `NOTHING_TO_UNDO`.
+- `.importlinter` covers `registry` and `snapshots` and adds a composition-root contract (features may not import `cloakroom.pipeline`); four contracts kept, and a deliberate violation breaks them.
+- Fixed a real bug: any other call advancing the vault while an approval waited voided it (surfacing as `UNKNOWN_HANDLE` and a `FAILED` entry). `rebind_prepared` moves the approval to the new revision only for the same request, policy, generation and byte-identical payload hash.
+- Deferred approvals follow the documented design: the gateway runs the approved call itself, the host polls `inspect_status(approval_id)` and receives the retained cloaked result, and `Pipeline.resume()` re-attaches open approvals after a restart. Resuming never executes by itself and skips anything whose pin or binding no longer verifies.
+
+**Open items**
+- The daemon must call `Pipeline.start()` then `await Pipeline.resume()` at startup (C-03 wiring); `Pipeline.close()` at shutdown.
+- The Control Room (B-05) needs an operator undo path that is not limited to one session, and a real `ApprovalResolver` (the in-memory one is for tests).
+- Taint is per session and is not persisted: an approval resumed after a restart runs in a fresh session state, and its retained result carries handles that belong to the original session.
+- `inspect_status` accepts any ledger id; the id is an unguessable capability issued with `approval_id`.
+- Policy observation for Dev A: once a session is tainted, even a local R0 read falls through to `REQUIRE_APPROVAL`, so a second read after the first needs approval. Confirm that is intended.
 
 ---
 
