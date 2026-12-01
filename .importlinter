@@ -46,6 +46,8 @@ source_modules =
 forbidden_modules =
     cloakroom.vault.storage
     cloakroom.vault.engine
+# cloakroom.cli reaches the vault only through the cloakroom.pipeline composition root.
+allow_indirect_imports = True
 
 [importlinter:contract:composition-root-only]
 name = Only cloakroom.pipeline and cloakroom.cli may wire features together

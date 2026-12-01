@@ -186,6 +186,16 @@ The nine-stage pipeline needs to read the signed ledger in ways the frozen `Ledg
 - `inspect_status` accepts any ledger id; the id is an unguessable capability issued with `approval_id`.
 - Verified on Windows only. POSIX symlinks, reflink, peer-credential reads and Unix-socket IPC are untested.
 
+## Gate 3 wiring decisions (C-03)
+
+**Status:** accepted by the user during C-03. **Owner:** Dev C (`pipeline/`, `cli.py`).
+
+- **Indirect imports.** `.importlinter` sets `allow_indirect_imports = True` on the sole-decrypt contract. `cloakroom.cli` stays forbidden from importing `vault.storage` or `vault.engine` directly; it may reach them only through the `cloakroom.pipeline` composition root.
+- **`cloak key rotate`** rewraps data keys under a new keychain master key by default, so existing placeholders keep working. `--retire-placeholders` also re-keys retained values and retires every earlier placeholder, and asks for confirmation.
+- **`snapshot_root`.** A server in `servers.yaml` names where its files live with an explicit `snapshot_root` key. R2 snapshot targets resolve under it; a server without one has no R2 tools.
+- **Vault maintenance** (`key rotate`, `key export`, `vault purge`) takes cloakd's exclusive daemon lock and refuses while the daemon runs. Backup passphrases are read from the terminal, never from the command line.
+- **`gazetteer.yaml`** is built into the cloak engine by the composition root. Contacts import from the gazetteer's `contacts` source is not wired.
+
 ## Decisions requiring verification
 
 | Item | What remains to be established |

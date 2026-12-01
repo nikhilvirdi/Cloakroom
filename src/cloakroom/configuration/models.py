@@ -98,6 +98,8 @@ class Server(_YamlModel):
     command: NonBlank = Field(repr=False, exclude=True)
     args: list[StrictStr] = Field(default_factory=list, repr=False, exclude=True)
     effects: dict[NonBlank, EffectClass] = Field(default_factory=dict, repr=False, exclude=True)
+    # Where this server's files live; R2 snapshot targets resolve under it. No root, no R2.
+    snapshot_root: NonBlank | None = Field(default=None, repr=False, exclude=True)
 
 
 class Servers(_YamlModel):

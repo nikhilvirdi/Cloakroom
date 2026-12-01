@@ -50,29 +50,62 @@
 
 ---
 
-## Gate 3 Host Verification (C-03)
+## Gate 3 Verification (C-03)
 
-**Status:** NOT STARTED
+**Date:** 2026-12-01
+**Responsible:** Dev C
+**Environment:** Windows 10 Pro 10.0.19045, Python 3.12.15, SQLite 3.53.1. Windows is the only platform exercised; POSIX-only checks are skipped by platform markers and were not run.
 
-### Verification Task 1: Medical Bill Workflow
-- **Requirement:** 4-minute workflow passes 3 consecutive runs
-- **Status:** —
-- **Evidence:** —
+### Scaffold acceptance
 
-### Verification Task 2: Architectural Compliance
-- **Requirement:** Zero torch/sentence-transformers in uv.lock
-- **Status:** —
-- **Evidence:** —
+| Item | Result | Evidence |
+| :--- | :--- | :--- |
+| Medical Bill workflow passes 3 consecutive runs | PASS | `tests/integration/test_gate3_medical_bill_e2e.py`: 5 stages, 3 consecutive runs of 5 passed (56.19 s, 56.38 s, 56.13 s). Real `CloakdRuntime`, real Control Room over HTTP, scripted host through the real shim, four pack servers, loopback SMTP sink. This is test wall-clock time, not a 4-minute human workflow measurement. |
+| Zero torch / sentence-transformers in `uv.lock` | PASS | `grep -c "torch\|sentence-transformers" uv.lock` returned 0. |
 
-### Verification Task 3: Host Wait Profile Empirical Tuning
-- **Requirement:** Measure actual approval latency distribution
-- **Status:** —
-- **Evidence:** —
+### Section 11.3 Mandatory Pre-Release Verification Tasks
 
-### Verification Task 4: Handle Format Finalization
-- **Requirement:** Confirm `[ACCT_1#k3f]` vs. `[ACCT_1]`
-- **Status:** —
-- **Evidence:** —
+#### Task 1: MCP Spec & Host Feature Audit
+- **Date:** 2026-12-01
+- **Method:** Not executable here. Needs current production builds of Claude Desktop and Cursor and a probe server for `input_required`, `subscriptions/listen`, tasks, `elicitation`.
+- **Observation:** none.
+- **Verdict:** NOT ESTABLISHED. Cloakroom keeps `pending_approval` + `inspect_status` as the only approval flow, per the locked decision.
+
+#### Task 2: Prior-Art Verification
+- **Date:** 2026-12-01
+- **Method:** One web search on Invariant Labs `mcp-scan` and its gateway. No product was installed or run.
+- **Observation (secondary sources only, not verified against vendor pages):** mcp-scan has a proxy mode that rewrites host MCP configs to route traffic through a local gateway, with YAML guardrails (PII, secrets, tool restrictions, custom policies) and tool pinning by hash. Sources disagree on whether custom guardrails run fully offline. One third-party blog says Invariant was acquired by Snyk and the scanner became Snyk Agent Scan, needing a Snyk API token and sending tool names and descriptions to Snyk. Competing local MCP proxies were not audited.
+- **Verdict:** NOT ESTABLISHED. The Section 2 comparison table must not be updated from these notes until checked against primary sources and a hands-on run.
+- **Sources:** https://invariantlabs.ai/blog/introducing-mcp-scan, https://deepwiki.com/invariantlabs-ai/mcp-scan/5-security-features, https://stytch.com/blog/mcp-scan/
+
+#### Task 3: Host Timeout & Transport Profiling
+- **Date:** 2026-12-01
+- **Method:** Not measured. Needs instrumented runs in Claude Desktop and Cursor. A web search returned only user bug reports and forum threads.
+- **Observation (secondary, conflicting):** reports describe tool-call cut-offs near 60 s, near 4 minutes on Windows Desktop, and about 5 minutes. Whether `notifications/progress` extends the timeout in either host is unconfirmed; one Cursor thread reports a timeout despite progress updates. No official documentation was found. Local Streamable HTTP support was not examined.
+- **Verdict:** NOT ESTABLISHED. Defaults stay at `host_wait_seconds = 30`, `approval_ttl_seconds = 300`, `downstream_timeout_seconds = 60`. No default was changed.
+- **Sources:** https://claudeissues.com/issue/63379-bug-desktop-app-cancels-stdio-mcp-tool-calls-at-60s-and-ignores-mcp-tool-timeout, https://forum.cursor.com/t/mcp-timeout-happens-even-when-sending-back-updates-via-progress-token/145697
+
+#### Task 4: LLM Handle-Format Usability Test
+- **Date:** 2026-12-01
+- **Method:** Not executable here. Needs live Claude, Gemini, OpenAI and local 7B–8B models copying handles into JSON tool arguments.
+- **Observation:** none.
+- **Verdict:** NOT ESTABLISHED. The handle format stays `[TYPE_N]` (e.g. `[ACCT_1]`), isolated behind `ports/handles.py::format_handle()`. The Gate 3 test shows the pipeline round-trips this format through a real host session, which says nothing about model behaviour.
+
+#### Task 5: Reference Server Snapshot Quiescence Audit
+- **Date:** 2026-12-01
+- **Method:** A throwaway script (not committed) ran against the pack's own seed data and the same stdlib `sqlite3` backup API the SQLite snapshot backend uses. The `documents` server write path (`Path.write_text`) was replicated by a writer thread. The writer looped for 5–8 s while a reader sampled. Single machine, single run, NTFS.
+- **Observation:**
+  - `documents`: plain `write_text` (truncate then write, not atomic). With a concurrent writer, 1135 of 1136 reads of a 2 MB file were torn or partial. With no writer running, 0 of 200 were.
+  - `finance` (SQLite, `journal_mode = delete`, WAL not tested): while another connection inserted 1878 rows, 60 online-backup copies had 0 integrity-check failures. 60 raw file copies also had 0 failures, but that is a sample, and a raw copy carries no guarantee.
+  - `inbox`: no write tool is bound, so it has nothing to snapshot (7 `.eml` files, read-only).
+- **Verdict (measured scope only):**
+  - `documents` needs real quiescence: the file must not change while it is captured. `between_calls` is correct only if nothing else writes the folder, so a user editing a file concurrently could produce a torn snapshot. Not fixed.
+  - `finance` is safe under the online backup API in rollback-journal mode. `coordinated` (online backup) is the right model, and the backend already uses it. The curated binding says `between_calls`; recommendation: change it to `coordinated`. `packs/` is Dev B's, so it was left unchanged.
+  - `inbox`: not applicable.
+  - WAL-mode databases, other filesystems, and larger or longer runs: NOT ESTABLISHED.
+
+#### Task 6: Durability Latency Measurement
+- **Verdict:** NOT ESTABLISHED. The task specifies macOS with `fullfsync`; only Windows was available. No latency figures are claimed.
 
 ---
 

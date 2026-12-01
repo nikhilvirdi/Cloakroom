@@ -7,9 +7,11 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
-from cloakroom.cloak import CloakEngine
+from cloakroom.cloak import CloakEngine, Gazetteer
+from cloakroom.configuration.models import Gazetteer as GazetteerConfig
 from cloakroom.configuration.models import PrivacyPolicy
 from cloakroom.configuration.paths import RuntimePaths
+from cloakroom.errors import VaultError
 from cloakroom.gateway.client_pool import ClientPool, ServerSpec
 from cloakroom.ledger import LedgerStore
 from cloakroom.pipeline.orchestrator import ApprovalResolver, Pipeline, PipelineConfig
@@ -30,6 +32,7 @@ class Composed:
     pool: ClientPool
     ledger: LedgerStore
     snapshots: SnapshotEngine
+    registry: Registry
     _stack: ExitStack
 
     async def aclose(self) -> None:
@@ -45,6 +48,7 @@ def compose_pipeline(
     approvals: ApprovalResolver,
     bindings_path: Path | None = None,
     privacy_policy: PrivacyPolicy | None = None,
+    gazetteer: GazetteerConfig | None = None,
     config: PipelineConfig | None = None,
     snapshot_store: SnapshotStore | None = None,
     wrap_dispatcher: Callable[[ClientPool], DispatcherPort] | None = None,
@@ -55,10 +59,17 @@ def compose_pipeline(
         registry = Registry(bindings_path, paths.mcp_lock)
         snapshots = SnapshotEngine(registry, snapshot_store or SnapshotStore(paths.snapshots_dir))
         ledger = LedgerStore(paths.ledger_db, verify_snapshot_receipt=snapshots.verify_receipt)
-        vault_storage = stack.enter_context(VaultStorage.initialize())
+        try:
+            vault_storage = stack.enter_context(VaultStorage.open())
+        except VaultError:  # first run: nothing is enrolled yet
+            vault_storage = stack.enter_context(VaultStorage.initialize())
         vault = VaultEngine(vault_storage)
         hydrator = Hydrator(vault, ledger)
-        cloak = CloakEngine(privacy_policy=privacy_policy or PrivacyPolicy(), pseudonymiser=vault)
+        cloak = CloakEngine(
+            privacy_policy=privacy_policy or PrivacyPolicy(),
+            pseudonymiser=vault,
+            gazetteer=None if gazetteer is None else Gazetteer.from_config(gazetteer),
+        )
         holder: list[Pipeline] = []
         pool = ClientPool(
             servers,
@@ -81,7 +92,7 @@ def compose_pipeline(
             config=config,
         )
         holder.append(pipeline)
-        return Composed(pipeline, pool, ledger, snapshots, stack)
+        return Composed(pipeline, pool, ledger, snapshots, registry, stack)
     except BaseException:
         stack.close()
         raise

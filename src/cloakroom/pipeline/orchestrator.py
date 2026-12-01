@@ -25,13 +25,21 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from hmac import compare_digest
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 from urllib.parse import quote, unquote
 from uuid import uuid4
 
 from cloakroom.cloak import WITHHELD_BLOCK_TEXT, CloakEngine
 from cloakroom.configuration.models import TimeoutProfile
 from cloakroom.contracts import Withheld
+from cloakroom.controlroom.hooks import CardContext, PinDrift
+from cloakroom.discovery import (
+    Catalog,
+    DiscoveryError,
+    MetaToolFacade,
+    RewrittenSchema,
+    rewrite_for_host,
+)
 from cloakroom.errors import (
     DispatcherError,
     ErrorCode,
@@ -56,6 +64,7 @@ from cloakroom.ports import (
     ApprovalChallenge,
     ApprovalDecision,
     CanonicalPayload,
+    DeclassificationGrant,
     DispatcherPort,
     DispatchOutcome,
     DispatchRequest,
@@ -64,6 +73,7 @@ from cloakroom.ports import (
     Integrity,
     LedgerPort,
     PinStatus,
+    PinVerificationResult,
     PolicyAction,
     PolicyPort,
     PreparedCall,
@@ -167,8 +177,17 @@ class PipelineConfig:
     """Deadlines and the filesystem roots that relative snapshot locators resolve under."""
 
     timeouts: TimeoutProfile = field(default_factory=TimeoutProfile)
+    host_timeouts: Mapping[str, TimeoutProfile] = field(default_factory=dict)
     snapshot_roots: Mapping[str, Path] = field(default_factory=dict)
     approval_poll_seconds: float = 0.5
+    # native: every downstream tool is listed as server.tool (the default).
+    # facade: only the five meta-tools are listed. auto: facade above the catalog threshold.
+    mode: Literal["native", "facade", "auto"] = "native"
+    relations: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+
+    def timeouts_for(self, host: str) -> TimeoutProfile:
+        """The host's own wait profile, or the local default."""
+        return self.host_timeouts.get(host, self.timeouts)
 
 
 @dataclass(slots=True)
@@ -176,6 +195,8 @@ class _Tool:
     definition: dict[str, Any]
     schema_hash: str
     quarantined: bool
+    verdict: PinVerificationResult | None = None
+    rewritten: RewrittenSchema | None = None
 
 
 _Outcome = dict[str, Any] | ProtocolError
@@ -187,6 +208,7 @@ class _SessionState:
     tx_id: str = field(default_factory=lambda: uuid4().hex)
     notices: list[str] = field(default_factory=list)
     diffs: dict[str, str] = field(default_factory=dict)
+    grants: list[DeclassificationGrant] = field(default_factory=list)
 
 
 def _blocked(code: ErrorCode, message: str) -> ProtocolError:
@@ -275,6 +297,8 @@ class Pipeline:
         self._listed: set[str] = set()
         self._sessions: dict[str, _SessionState] = {}
         self._deferred: dict[str, asyncio.Task[_Outcome]] = {}
+        self._facade: MetaToolFacade | None = None
+        self._card_context: dict[str, CardContext] = {}
 
     # -- lifecycle ------------------------------------------------------------------------------
 
@@ -332,8 +356,42 @@ class Pipeline:
     def invalidate_tools(self, server_id: str) -> None:
         """Forget a server's tool list so the next use re-verifies every pin."""
         self._listed.discard(server_id)
+        self._facade = None
         for key in [key for key in self._tools if key[0] == server_id]:
             del self._tools[key]
+
+    # -- operator surfaces (used by the Control Room wiring) ----------------------------------
+
+    def card_context(self, challenge: ApprovalChallenge) -> CardContext:
+        """Policy context recorded when this approval was requested."""
+        return self._card_context.get(challenge.call.entry_id, CardContext())
+
+    def taint_sessions(self) -> tuple[str, ...]:
+        return tuple(self._sessions)
+
+    def taint_sources(self, session_id: str) -> tuple[TaintSource, ...]:
+        state = self._sessions.get(session_id)
+        return () if state is None else state.taint.get_active_sources()
+
+    def dismiss_taint(self, session_id: str, source_id: str) -> None:
+        self._state(session_id).taint.dismiss_source(source_id, user_confirmed=True)
+
+    def reset_clean_context(self, session_id: str) -> None:
+        self._state(session_id).taint.reset_clean_context(user_confirmed=True)
+
+    def add_grant(self, session_id: str, grant: DeclassificationGrant) -> None:
+        self._state(session_id).grants.append(grant)
+
+    def queue_rollback_notice(self, session_id: str, notice: str) -> None:
+        """Deliver an operator undo's notice on that session's next tool response."""
+        self._state(session_id).notices.append(notice)
+
+    def pin_drifts(self) -> tuple[PinDrift, ...]:
+        return tuple(
+            PinDrift(server, name, tool.verdict)
+            for (server, name), tool in sorted(self._tools.items())
+            if tool.verdict is not None and tool.verdict.status is not PinStatus.OK
+        )
 
     async def session_closed(self, session_id: str) -> None:
         self._sessions.pop(session_id, None)
@@ -361,6 +419,7 @@ class Pipeline:
             schema = schema if type(schema) is dict else {}
             description = tool.get("description")
             description = description if type(description) is str else ""
+            verdict: PinVerificationResult | None = None
             try:
                 verdict = self._registry.verify_pin(server_id, name, schema, description)
                 quarantined = verdict.status is PinStatus.QUARANTINED_SCHEMA_DRIFT
@@ -371,10 +430,21 @@ class Pipeline:
                 digest = sha256(
                     json.dumps(schema, sort_keys=True, separators=(",", ":")).encode()
                 ).hexdigest()
-            self._tools[(server_id, name)] = _Tool(dict(tool), digest, quarantined)
+            rewritten: RewrittenSchema | None = None
+            try:
+                rewritten = rewrite_for_host(schema)
+            except DiscoveryError:
+                quarantined = True  # a schema we cannot validate against is never offered
+            # Downstream text is untrusted: handle-shaped literals are escaped before a host sees it.
+            offered = _map_strings(dict(tool), self._cloak.escape_untrusted_text)
+            assert isinstance(offered, dict)
+            self._tools[(server_id, name)] = _Tool(offered, digest, quarantined, verdict, rewritten)
         self._listed.add(server_id)
 
     async def list_tools(self, ctx: RequestContext) -> dict[str, Any]:
+        facade = await self._facade_for_mode()
+        if facade is not None:
+            return {"tools": facade.tool_definitions()}
         tools: list[dict[str, Any]] = []
         for server_id in self._servers:
             try:
@@ -382,9 +452,41 @@ class Pipeline:
             except ProtocolError:
                 continue  # an unreachable server contributes nothing
             for (server, name), tool in sorted(self._tools.items()):
-                if server == server_id and not tool.quarantined:
-                    tools.append({**tool.definition, "name": f"{server}.{name}"})
+                if server == server_id and not tool.quarantined and tool.rewritten is not None:
+                    # The host sees a schema that accepts stand-ins; the original still guards dispatch.
+                    tools.append(
+                        {
+                            **tool.definition,
+                            "name": f"{server}.{name}",
+                            "inputSchema": tool.rewritten.host,
+                        }
+                    )
         return {"tools": [*tools, *META_TOOLS]}
+
+    async def _facade_for_mode(self) -> MetaToolFacade | None:
+        """The meta-tool façade when the configured mode calls for it, else None (passthrough)."""
+        if self._config.mode == "native":
+            return None
+        for server_id in self._servers:
+            with suppress(ProtocolError):
+                await self._refresh(server_id)
+        if self._facade is None:
+            by_server: dict[str, list[dict[str, Any]]] = {}
+            excluded: set[tuple[str, str]] = set()
+            for (server, name), tool in sorted(self._tools.items()):
+                by_server.setdefault(server, []).append(tool.definition)
+                if tool.quarantined:
+                    excluded.add((server, name))
+            catalog = Catalog.build(
+                by_server,
+                registry=self._registry,
+                excluded=excluded,
+                relations=self._config.relations,
+            )
+            self._facade = MetaToolFacade(catalog)
+        if self._config.mode == "auto" and not self._facade.active:
+            return None
+        return self._facade
 
     # -- tools/call -----------------------------------------------------------------------------
 
@@ -395,10 +497,18 @@ class Pipeline:
         # A notice queued by this very call (tx_undo) waits for the next response.
         due, state.notices = state.notices, []
         try:
-            if name in {tool["name"] for tool in META_TOOLS}:
-                result = await self._meta(ctx, state, name, arguments)
+            facade = await self._facade_for_mode()
+            if facade is None:
+                result = await self._route(ctx, state, name, arguments)
             else:
-                result = await self._invoke(ctx, state, name, arguments)
+
+                async def native(native_name: str, native_args: CanonicalPayload) -> dict[str, Any]:
+                    return await self._route(ctx, state, native_name, native_args)
+
+                try:
+                    result = await facade.dispatch(name, arguments, native)
+                except DiscoveryError as error:
+                    raise ProtocolError(INVALID_PARAMS, error.reason) from None
         except BaseException:
             state.notices = [*due, *state.notices]  # an error response does not consume it
             raise
@@ -407,6 +517,13 @@ class Pipeline:
         elif due:
             state.notices = [*due, *state.notices]
         return result
+
+    async def _route(
+        self, ctx: RequestContext, state: _SessionState, name: str, arguments: CanonicalPayload
+    ) -> dict[str, Any]:
+        if name in {tool["name"] for tool in META_TOOLS}:
+            return await self._meta(ctx, state, name, arguments)
+        return await self._invoke(ctx, state, name, arguments)
 
     async def _invoke(
         self, ctx: RequestContext, state: _SessionState, name: str, arguments: CanonicalPayload
@@ -456,7 +573,7 @@ class Pipeline:
         if reservation.status is ReservationStatus.EXISTING:
             running = self._deferred.get(entry_id)
             if running is not None:  # a retry of a call whose approval is still being awaited
-                return await self._join(running, entry_id)
+                return await self._join(running, entry_id, ctx.host)
             existing = self._ledger.get_entry(entry_id)
             if existing is None or existing.status is not WalStatus.RESERVED:
                 raise _blocked(ErrorCode.UNCERTAIN_OUTCOME, "The action is already in flight.")
@@ -471,12 +588,14 @@ class Pipeline:
             self._abort(entry_id)
             raise _blocked(ErrorCode.UNKNOWN_HANDLE, "Unknown handle.") from None
         try:
+            destinations = extract_destinations(args, binding.egress_fields)
+            now = datetime.now(UTC)
             decision = self._policy.decide(
                 handles,
                 state.taint.get_active_sources(),
-                (),
+                tuple(g for g in state.grants if g.expires_at > now),
                 binding,
-                extract_destinations(args, binding.egress_fields),
+                destinations,
                 self._ledger.get_trusted_contacts(),
             )
         except (PolicyError, LedgerError):
@@ -499,12 +618,19 @@ class Pipeline:
         else:
             challenge = ApprovalChallenge(
                 prepared,
-                datetime.now(UTC) + timedelta(seconds=self._config.timeouts.approval_ttl_seconds),
+                datetime.now(UTC)
+                + timedelta(seconds=self._config.timeouts_for(ctx.host).approval_ttl_seconds),
             )
             self._ledger.request_approval(challenge)
+            self._card_context[entry_id] = CardContext(
+                decision.destination_flags,
+                destinations,
+                decision.taint_lineage,
+                decision.reason_code,
+            )
             preview = self._restricted.preview(challenge)
             task = self._start_deferred(ctx, state, binding, challenge, preview)
-            return await self._join(task, entry_id)
+            return await self._join(task, entry_id, ctx.host)
         return await self._dispatch(ctx, state, binding, prepared, entry_id)
 
     def _start_deferred(
@@ -527,11 +653,11 @@ class Pipeline:
         task.add_done_callback(forget)
         return task
 
-    async def _join(self, task: asyncio.Task[_Outcome], entry_id: str) -> dict[str, Any]:
+    async def _join(self, task: asyncio.Task[_Outcome], entry_id: str, host: str) -> dict[str, Any]:
         """Wait up to the host's patience; past it the call keeps running and is polled."""
         try:
             outcome = await asyncio.wait_for(
-                asyncio.shield(task), float(self._config.timeouts.host_wait_seconds)
+                asyncio.shield(task), float(self._config.timeouts_for(host).host_wait_seconds)
             )
         except TimeoutError:
             return self._pending_result(entry_id)
@@ -675,9 +801,15 @@ class Pipeline:
         except (LedgerError, VaultError):
             self._ledger.record_outcome(DispatchOutcome(entry_id, WalStatus.FAILED))
             raise _blocked(ErrorCode.UNKNOWN_HANDLE, "Arguments could not be verified.") from None
+        invalid = self._restored_problems(binding, payload)
+        if invalid is not None:
+            self._ledger.record_outcome(DispatchOutcome(entry_id, WalStatus.FAILED))
+            return invalid
         try:
             raw = await self._dispatcher.call_tool(
-                authorization, payload, float(self._config.timeouts.downstream_timeout_seconds)
+                authorization,
+                payload,
+                float(self._config.timeouts_for(ctx.host).downstream_timeout_seconds),
             )
         except UncertainOutcomeError:
             self._ledger.record_outcome(DispatchOutcome(entry_id, WalStatus.UNCERTAIN))
@@ -705,6 +837,25 @@ class Pipeline:
                 ) from None
             self._ledger.record_outcome(DispatchOutcome(entry_id, WalStatus.COMMITTED, post))
         return self._publish(ctx, state, entry_id, binding, raw)
+
+    def _restored_problems(
+        self, binding: ToolBinding, payload: CanonicalPayload
+    ) -> dict[str, Any] | None:
+        """None when restored arguments satisfy the tool's original schema; else a tool error.
+
+        The error names locations and failed keywords only, never a restored value.
+        """
+        tool = self._tools.get((binding.server_id, binding.tool_name))
+        if tool is None or tool.rewritten is None:
+            return _tool_error("INVALID_ARGUMENTS", "The tool definition is no longer available.")
+        problems = tool.rewritten.validate_restored(json.loads(payload.as_bytes()))
+        if not problems:
+            return None
+        return _tool_error(
+            "INVALID_ARGUMENTS",
+            "The restored arguments do not satisfy the tool's schema; nothing was sent.",
+            locations="; ".join(problems),
+        )
 
     # -- stage 9: escape, cloak, taint ------------------------------------------------------------
 
