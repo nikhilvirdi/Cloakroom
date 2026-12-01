@@ -8,20 +8,20 @@
 ### Stage 1: Core Foundations
 
 #### B-01: Append-Only WAL Ledger
-**Status:** PR READY  
+**Status:** MERGED  
 **Branch:** feature/dev-b/b01-wal-ledger  
 **Description:** Implement signed ledger with crash recovery
 
 #### B-02: Documents Server & Scripted Host
-**Status:** PR READY  
+**Status:** MERGED  
 **Branch:** feature/dev-b/b02-documents-scripted-host  
 **Description:** Implement reference MCP server and test harness
 
 ### Stage 2: Snapshots & Daemon
 
 #### B-03: Snapshots & LIFO Undo
-**Status:** NOT STARTED  
-**Branch:** —  
+**Status:** PR READY  
+**Branch:** feature/dev-b/b03-snapshots-undo  
 **Description:** Implement snapshot capture and rollback
 
 #### B-04: cloakd Gateway & Protocol
