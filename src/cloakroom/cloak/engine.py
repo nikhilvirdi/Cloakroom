@@ -16,6 +16,7 @@ from cloakroom.cloak._spans import resolve_overlaps
 from cloakroom.cloak.content_filter import ContentFilter
 from cloakroom.cloak.custom_regex import StepBudget
 from cloakroom.cloak.detectors import Detection, Detector
+from cloakroom.cloak.escaping import escape_literal_handles
 from cloakroom.cloak.gazetteer import Gazetteer
 from cloakroom.cloak.policy import (
     PolicyEvaluator,
@@ -355,6 +356,32 @@ class CloakEngine:
         if type(rev) is not str or not rev.strip():
             raise PrivacyPipelineError() from None
         return rev
+
+    def escape_untrusted_text(self, text: str) -> str:
+        """
+        Escape literal handle-shaped tokens in untrusted text before cloaking.
+        
+        **A-01 Enhancement:** Prevents attacker-planted tokens like "[ACCT_1]"
+        from being confused with real vault-issued placeholders.
+        
+        This should be called by the gateway/dispatcher on tool results with
+        Integrity.UNTRUSTED before passing them to cloak().
+        
+        Args:
+            text: Untrusted text that may contain handle-shaped tokens.
+        
+        Returns:
+            Text with handle-shaped tokens escaped.
+        
+        Example:
+            >>> engine = CloakEngine(...)
+            >>> untrusted = tool_result["content"]
+            >>> safe = engine.escape_untrusted_text(untrusted)
+            >>> result = engine.cloak(safe, server_id="...", tool_name="...")
+        """
+        if not text or type(text) is not str:
+            return text
+        return escape_literal_handles(text)
 
     def _new_budget(self) -> PipelineBudget:
         return PipelineBudget(

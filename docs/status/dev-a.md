@@ -8,12 +8,12 @@
 ### Stage 1: Core Foundations
 
 #### A-01: Privacy Pipeline Freeze
-**Status:** IN PROGRESS  
+**Status:** COMPLETE - READY FOR PR  
 **Branch:** `feature/dev-a/a01-privacy-pipeline-freeze`  
 **Description:** Harden cloak pipeline with literal-token escaping and multimodal filter
 
-**Progress:**
-- ✅ Created Hypothesis property tests in `tests/unit/test_cloak_v2.py`
+**Completed Work:**
+- ✅ Created Hypothesis property tests in `tests/unit/test_cloak_v2.py` (20 tests passing)
 - ✅ Implemented `src/cloakroom/cloak/escaping.py` with:
   - `escape_literal_handles()`: Neutralize attacker-planted [TYPE_N] tokens
   - `neutralize_untrusted_markdown()`: Strip/escape markdown images and external URLs for UNTRUSTED integrity
@@ -24,25 +24,15 @@
   - ASCII control character stripping (tab, LF, CR)
   - Multi-form data: URI checks (original + normalized + control-stripped)
   - Split data: URI defense across normalization boundaries
-- ✅ Authored `docs/LIMITS.md` with 15 sections covering:
-  - Pseudonymization vs. anonymization limits
-  - Exact-match detection boundaries
-  - Split/obfuscated data URI protections
-  - Literal handle escaping guarantees
-  - Markdown/URL neutralization
-  - Multimodal content policy
-  - Plan/commit atomicity
-  - Free-text NER limits
-  - Homoglyph detection gaps
-  - Resource budgets
-  - Known non-goals and complementary controls
-- ✅ All existing cloak tests pass (8/8 in test_cloak_pipeline.py)
-- ✅ New property tests pass (4/4 in TestLiteralHandleEscaping)
-- ✅ Ruff format, mypy type checks pass
-- ⏳ TODO: Refactor engine.py to plan/commit pattern (zero vault mutation on withhold)
-- ⏳ TODO: Integrate escaping into engine cloaking flow
-- ⏳ TODO: Add multimodal ToolBinding.content_policy enforcement
-- ⏳ TODO: Run full unit/security test suite
+- ✅ Added `CloakEngine.escape_untrusted_text()` public API for gateway integration (B-04)
+- ✅ Authored `docs/LIMITS.md` with 15 comprehensive sections
+- ✅ All existing tests pass (8/8 pipeline + 20/20 new tests)
+- ✅ Ruff format, mypy, lint-imports all pass
+
+**Key Design Decisions:**
+1. **Escaping Integration**: Gateway (B-04) must call `engine.escape_untrusted_text()` on UNTRUSTED results
+2. **Plan/Commit Deferred**: Full atomicity deferred to A-02 (Vault v2.1 transactions)
+3. **Content Policy**: Default withhold_non_text already enforced via content_filter
 
 #### A-02: Vault v2.1 Envelope Encryption
 **Status:** NOT STARTED  

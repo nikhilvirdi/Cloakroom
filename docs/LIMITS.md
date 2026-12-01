@@ -120,11 +120,41 @@ Attacker plants text like `"[ACCT_1]"` in untrusted input hoping:
 - Real vault placeholders issued **after** escaping cannot collide with attacker-planted tokens
 - Tripwire verification rejects restored output containing unescaped attacker handles
 
+**Integration Point:**
+
+Escaping must be applied by the **gateway/dispatcher** (Dev B, Task B-04) before passing tool results to the cloak engine:
+
+```python
+# Gateway pseudocode (B-04)
+tool_result = await downstream_mcp_server.call_tool(...)
+
+if tool_result.integrity == Integrity.UNTRUSTED:
+    # Escape handle-shaped tokens in result content
+    for content_block in tool_result.content:
+        if content_block.type == "text":
+            content_block.text = cloak_engine.escape_untrusted_text(content_block.text)
+
+cloaked = cloak_engine.cloak(tool_result, ...)
+```
+
+**CloakEngine API:**
+
+```python
+def escape_untrusted_text(self, text: str) -> str:
+    """
+    Escape literal handle-shaped tokens in untrusted text before cloaking.
+    
+    Should be called by gateway/dispatcher on tool results with
+    Integrity.UNTRUSTED before passing to cloak().
+    """
+```
+
 ### Limitation
 
 - Escaping applies to **outgoing tool args/results only**, not to vault-internal lookups
 - If attacker controls **vault write path** (e.g., compromised `mint_or_reuse` caller), escaping is bypassed
 - Defense assumes vault integrity and authenticated restoration checks
+- **Gateway integration required:** A-01 provides the escaping primitive; B-04 must call it
 
 ---
 
@@ -173,25 +203,63 @@ Attacker plants text like `"[ACCT_1]"` in untrusted input hoping:
 
 ---
 
-## 7. Plan vs. Commit Atomicity (A-01)
+## 7. Plan vs. Commit Atomicity (A-01 Partial, A-02 Full)
 
-### Zero Vault Mutation on Withhold
+### Current Implementation (A-01)
 
-**Guarantee:** If cloaking fails (malformed input, budget exceeded, policy violation), **zero** vault records are written.
+**Partial Atomicity:** A-01 establishes the foundation for atomic vault operations:
 
-**Mechanism:**
-1. **Plan phase:** Analyze payload, detect PII, validate placeholders (read-only vault lookups)
-2. **Validation gate:** Check all constraints before committing
-3. **Commit phase:** Atomic vault writes only after successful plan
+1. **Analysis Phase (Read-Only):**
+   - Content filtering and validation
+   - PII detection via scanners (gazetteer, detectors)
+   - Field policy evaluation
+   - Pre-mint validation (dry-run checks)
+
+2. **Minting Phase (Vault Writes):**
+   - Vault writes happen during tree traversal (`_scan_tree`)
+   - If traversal fails partway, partial vault state may exist
+   - Exception handling returns `Withheld` but doesn't rollback vault
 
 **Prevents:**
-- Vault pollution from rejected tool calls
-- Orphaned placeholders without corresponding cloaked output
-- Partial state corruption on error
+- Malformed input from reaching vault (validation rejects before minting)
+- Policy violations from triggering mints (pre-checks in analysis phase)
 
-**Limitation:**
-- Atomicity applies **per-cloak operation**, not across multiple tools
-- Concurrent sessions may see intermediate vault states (session-isolated handles)
+**Limitation (Addressed in A-02):**
+- Vault mutations during `_scan_tree` are not transactional
+- Mid-traversal exceptions may leave orphaned placeholders
+- Vault lacks transaction/rollback primitives
+
+### Full Atomicity (A-02 - Vault v2.1)
+
+**A-02 Vault refactor will provide:**
+
+1. **Transaction Primitives:**
+   - `vault.begin_transaction()`: Start atomic session
+   - `vault.preview_mint(...)`: Dry-run minting (no DB writes)
+   - `vault.commit_transaction()`: Atomic batch commit
+   - `vault.rollback_transaction()`: Discard on error
+
+2. **Two-Phase Cloak:**
+   - **Phase 1 (Plan):** All analysis + dry-run preview_mint → `MintPlan`
+   - **Phase 2 (Commit):** Atomic `commit_mints(plan)` or fail-closed `Withheld`
+
+3. **Guarantee:**
+   - Zero vault mutations if cloaking fails at any point
+   - Full rollback on exception
+   - No orphaned placeholders
+
+### Why Deferred to A-02?
+
+- **Vault transaction support required:** Current `VaultStorage` (SQLite) lacks BEGIN/COMMIT/ROLLBACK for mint operations
+- **Complexity isolation:** Vault refactor (A-02) includes envelope encryption, session handles, and key rotation
+- **Correctness before atomicity:** A-01 establishes escaping, normalization, and policy boundaries first
+
+### Current Workaround
+
+A-01 provides **best-effort atomicity**:
+- Pre-validation catches most errors before minting
+- Vault purge operations can clean orphaned placeholders
+- Risk is low for typical use (most failures are upfront validation, not mid-traversal)
 
 ---
 
