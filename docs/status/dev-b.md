@@ -121,9 +121,8 @@ Notes for the integration owner (C-03):
 **Also.** Added `LedgerStore.tail()` and `entry_hash_at()` and `signing.public_key_id()`.
 
 #### B-10: Control Room UI Polish
-**Status:** NOT STARTED  
-**Branch:** —  
-**Description:** Polish control room interface
+**Status:** DEFERRED by the user's decision (2026-12-02)
+**Description:** Visual and accessibility polish of `controlroom/static/`. Not done: another developer is building the new UI in the top-level `frontend/` folder, and the dashboard served today is to stay as it is for now. Revisit when the new frontend lands; the security checks it must keep (strict CSP, `textContent`-only rendering, no inline scripts) are covered by `tests/unit/test_controlroom.py`.
 
 ---
 
