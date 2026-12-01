@@ -60,9 +60,23 @@ Notes for the integration owner (C-03):
 ### Stage 4: Replay & Evaluation
 
 #### B-07: Cassette Replay & Latency Eval
-**Status:** NOT STARTED  
-**Branch:** —  
-**Description:** Implement replay server and latency benchmarks
+**Status:** PR READY
+**Branch:** `feature/dev-b/b07-cassette-replay-benchmarks` (base `integration@75f573a`; A-06 not merged, no file overlap)
+**Description:** Cloaked cassette export, Strict/Diff virtual server, durability and latency benchmark
+
+**Completed Work:**
+- `src/cloakroom/replay/cassette.py`, `exporter.py`, `virtual_server.py`: portable JSON cassette; export refuses (`CassetteLeakError`, findings name where and what kind, never the value) if any injected scanner flags an argument, result or schema; Strict Replay halts at the exact `first_divergence_index` with an argument diff; Diff Mode returns `NO_RECORDED_RESPONSE` for unseen calls and reports unseen-call rate, policy-violation delta and measured wall-clock runtime.
+- `tests/unit/test_replay.py`: 29 tests, including `first_divergence_index` at every position and zero seeded identifiers in the exported cassette (checked independently of the scanners).
+- `benchmarks/eval_transactions_latency.py`: crash recovery with a real hard kill of a child process, concurrent-edit clobber rate, p50/p95/p99 per class, and replay-divergence correctness. JSON or CSV to stdout or `--out`; refuses to write under `benchmarks/results/`.
+
+**Definitions and limits (read before quoting anything)**
+- "Policy violation" is defined only from a recording: a call whose recorded outcome was `DENIED`. Baseline = `DENIED` entries in the cassette; delta = replayed minus baseline. Unseen calls are reported separately and never judged.
+- The scanners are injected. Defaults are known protected strings, email shapes and digit runs of 9 or more. A scanner built on the cloak engine's tripwire or gazetteer can be passed in by the composition root; this package imports no feature package. That adapter is not written.
+- The virtual server compares *cloaked* arguments. Mapping a live pipeline's hydrated arguments back to cloaked ones (so a live agent can be replayed through `compose_pipeline`) is a wiring decision for Dev C at C-04, and `cloak replay` is not wired into the CLI.
+- Benchmark figures are Windows only. R2 reflink and `fullfsync` ON/OFF are `NOT ESTABLISHED` (no reflink here; `PRAGMA fullfsync` is macOS-only). `synchronous=FULL` is the ledger's real setting. `--sync-contrast` adds a labelled non-production `synchronous=OFF` run.
+- The benchmark overrides the ledger's private `_PRAGMAS` tuple at run time to compare settings; it changes no source.
+- Crash recovery uses a Windows-only shared keychain between processes; other platforms report `NOT ESTABLISHED`.
+- Sample sizes are small and the wide Wilson intervals say so. No latency number is a budget or a claim.
 
 ### Stage 5: Post-MVP
 
