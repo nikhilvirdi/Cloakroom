@@ -53,6 +53,32 @@ relations:
 
 The example uses the reference filesystem server and a Paperwork Pack document reader. Paths and executable names are illustrative; the final setup must resolve them correctly on the user's operating system.
 
+### Confinement (opt-in, macOS and Linux only)
+
+A server can be started inside an OS sandbox so that it can reach its own files and nothing of Cloakroom's. Confinement is off unless a server asks for it.
+
+```yaml
+servers:
+  documents:
+    command: /usr/bin/python3
+    args: ["server.py", "~/Paperwork"]
+    confinement:
+      mode: required          # off (default) or required
+      workspace: ["~/Paperwork"]     # read and write
+      read_only: ["/usr/lib/python3"]  # whatever the server needs just to run
+      network: none           # none (default) or host
+      deny: []                # extra paths that must stay unreachable
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `mode: required` | The server is started confined or not at all. There is no best-effort mode. |
+| `workspace` | Roots the server may read and write. A root that contains or sits inside `~/.cloak` is refused. |
+| `read_only` | Extra roots the server may only read, typically its interpreter. |
+| `network: none` | No network at all, so the Control Room and the daemon's ports are unreachable. `host` shares the host network, including its loopback, so the Control Room becomes reachable; choose it only for a server that needs it. |
+
+On macOS the server runs under `sandbox-exec` with a deny-by-default profile; on Linux under `bubblewrap` with an empty filesystem plus only the roots listed, and a cleared environment. **Windows cannot confine, so `mode: required` refuses to start the server there.** The generated commands and profile are tested everywhere; whether macOS or Linux enforces them has not been verified by this project's tests (see `docs/verification_log.md`).
+
 ### Effect overrides
 
 Effect overrides take precedence over downstream tool annotations. They should describe the actual behaviour of the tool, including where it writes data.

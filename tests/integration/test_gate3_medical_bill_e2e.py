@@ -230,7 +230,9 @@ def _servers_yaml(rig_dirs: dict[str, Path], smtp_port: int) -> str:
 
 
 @asynccontextmanager
-async def rig(tmp_path: Path, *, open_world_search: bool = False) -> AsyncIterator[Rig]:
+async def rig(
+    tmp_path: Path, *, open_world_search: bool = False, anchor_path: Path | None = None
+) -> AsyncIterator[Rig]:
     """Compose cloakd over the pack, open the Control Room, and attach a scripted host."""
     paths = RuntimePaths((tmp_path / "cloak").absolute())
     ensure_private_directory(paths.root)
@@ -266,7 +268,12 @@ async def rig(tmp_path: Path, *, open_world_search: bool = False) -> AsyncIterat
     port = _free_port()
     runtime = CloakdRuntime(
         paths,
-        RuntimeOptions(config_dir=config_dir, control_room_port=port),
+        RuntimeOptions(
+            config_dir=config_dir,
+            control_room_port=port,
+            anchor_path=anchor_path,
+            anchor_interval_seconds=0.5,
+        ),
         snapshot_store=SnapshotStore(paths.snapshots_dir, key=bytes(range(32))),
     )
     host: ScriptedHost | None = None
@@ -551,3 +558,73 @@ async def test_stage5_conflict_has_zero_clobbering_and_the_rollback_notice_arriv
         ok, detail = verify_ledger(r.paths)
         assert ok, detail
         assert r.smtp.messages == []
+
+
+# -- stage 6: external checkpoint anchoring --------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_stage6_the_running_daemon_anchors_checkpoints_and_a_swapped_ledger_is_caught(
+    profile: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from cloakroom import cli
+    from cloakroom.ledger import LedgerStore
+    from cloakroom.ledger.anchoring import FileAnchor
+
+    anchors = profile / "anchors" / "anchors.jsonl"  # a different place from the ledger
+    async with rig(profile, anchor_path=anchors) as r:
+        await r.call("documents.read_document", {"path": "hospital_bill.txt"})
+        pending = await r.call(
+            "documents.write_note", {"filename": "after-anchor.txt", "content": "claim reviewed"}
+        )
+        assert (await r.decide(pending["structuredContent"]["approval_id"], True))["status"] == (
+            "COMMITTED"
+        )
+        async with asyncio.timeout(30):  # the interval is 0.5 s; wait for a checkpoint mid-run
+            while len(FileAnchor(anchors).read()) < 2:
+                await asyncio.sleep(0.2)
+        # One more thing happens after the last periodic checkpoint; shutdown must cover it.
+        late = await r.call("documents.read_document", {"path": "insurance_note.txt"})
+        assert (await r.decide(late["structuredContent"]["approval_id"], False))[
+            "status"
+        ] == "DENIED"
+        root = r.paths.root
+
+    # The daemon has stopped, which takes a last checkpoint: the newest one is the ledger's end.
+    recorded = FileAnchor(anchors).read()
+    count = len(recorded)
+    assert count >= 2
+    final = LedgerStore(root / "ledger.db").tail()
+    assert final is not None and recorded[-1].seq_no == final[0]
+    code = cli.main(["verify", "--anchor-file", str(anchors), "--root", str(root)])
+    out = capsys.readouterr().out
+    assert code == 0 and f"all {count} anchored checkpoint" in out
+
+    # Someone swaps the whole ledger for another internally valid one (same key, other history).
+    forged = profile / "forged.db"
+    forged_store = LedgerStore(forged)
+    for index in range(40):
+        forged_store.append_transition(
+            {
+                "session_id": "s",
+                "tx_id": f"{index:032x}",
+                "jsonrpc_req_id": f"r{index}",
+                "traceparent": f"00-{index:032x}-{index:016x}-01",
+                "tool_id": "server.tool",
+                "structural_schema_hash": "a" * 64,
+                "binding_hash": "b" * 64,
+                "reversibility_class": "R2",
+                "sink_class": "LOCAL_CLOSED",
+                "cloaked_args_json": "{}",
+                "status": "AWAITING_APPROVAL",
+            }
+        )
+    forged_store.close()
+    assert LedgerStore(forged).verify_chain() == (True, None), "the swap is a valid ledger"
+    shutil.copyfile(forged, root / "ledger.db")
+    code = cli.main(["verify", "--root", str(root)])
+    assert code == 0, "the ledger on its own looks fine, which is exactly the gap anchors close"
+    capsys.readouterr()
+    code = cli.main(["verify", "--anchor-file", str(anchors), "--root", str(root)])
+    err = capsys.readouterr().err
+    assert code == 1 and "Anchor check failed" in err and "differs" in err

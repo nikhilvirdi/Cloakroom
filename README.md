@@ -10,7 +10,7 @@ This is the Core MVP. It runs on the `integration` branch and has not been relea
 
 - **Verified on Windows only.** The test suite and the Medical Bill end-to-end run were executed on Windows. Behaviour that depends on POSIX (symlink refusal, reflink snapshots, peer-credential checks, Unix-socket IPC) and on macOS (`fullfsync`) has not been exercised, and the matching tests are skipped on Windows.
 - **Host compatibility is not established.** The scripted host in the tests is not Claude Desktop or Cursor. Host timeouts, placeholder rendering and handle usability across models are `NOT ESTABLISHED` (see [docs/verification_log.md](docs/verification_log.md)).
-- **OS-level confinement is not part of this MVP.** Sandboxing downstream servers with `sandbox-exec` (macOS) or `bubblewrap` (Linux) is a Production Baseline item and is deferred. Downstream servers run with the user's own permissions.
+- **OS-level confinement is opt-in and unverified.** A server can be launched under `sandbox-exec` (macOS) or `bubblewrap` (Linux) by setting `confinement` in `servers.yaml`; the generated commands are tested, but whether those tools actually enforce them has not been verified on those platforms, and Windows cannot confine (a `required` server is refused there). By default servers run with the user's own permissions. Making confinement the default is a Production Baseline item and is deferred.
 - **Where this README and the code differ, the code and [docs/DECISIONS.md](docs/DECISIONS.md) win.** The MVP is BM25-only (no embedding model, no `torch`). Downstream tools are listed as `server.tool` by default (Native Passthrough); the three-meta-tool facade is opt-in with `cloak daemon --mode facade`. Effects are classed `R0` to `R4`, which the effect-class table below approximates as read, local write and external. The Control Room has four views: approval cards, a timeline with verified undo, a de-cloaked local view, and taint and pin controls.
 
 ## Problem
@@ -328,9 +328,10 @@ The command backs up the host configuration, moves each server into Cloakroom's 
 | --- | --- |
 | `cloak init` | Import host configuration, pin tools, create `servers.yaml` and a first gazetteer |
 | `cloak serve --stdio` | The bridge a host runs; starts `cloakd` if it is not running |
-| `cloak daemon` | Run `cloakd` and the Control Room (`--mode native\|facade\|auto`) |
+| `cloak daemon` | Run `cloakd` and the Control Room (`--mode native\|facade\|auto`, optional `--anchor-file PATH` to append signed ledger checkpoints) |
 | `cloak undo TX_ID` | Undo a transaction's committed local writes, verified, newest first |
-| `cloak verify` | Check the ledger's signed hash chain |
+| `cloak verify [--anchor-file PATH]` | Check the ledger's signed hash chain, and its signed checkpoints if given |
+| `cloak anchor --anchor-file PATH` | Append one signed checkpoint of the ledger's head to a file |
 | `cloak key rotate` / `cloak key export` | Rewrap data keys; write a passphrase-encrypted recovery image |
 | `cloak vault purge --older-than 30d` | Erase old placeholder mappings |
 | `cloak replay export\|strict\|diff` | Export a cloaked cassette from the ledger and replay a run against it |
@@ -367,7 +368,8 @@ The gateway fails closed when a cloak stage raises an error or the tripwire cont
 - This reduces exposure. It is not a compliance guarantee.
 - Images and scanned documents are withheld, not read.
 - Downstream servers are trusted to do what their code does. A compromised local machine is outside the threat model.
-- Servers run without OS-level confinement. `sandbox-exec` and `bubblewrap` confinement is a Production Baseline item and is deferred, not shipped.
+- Servers run without OS-level confinement unless configured. The opt-in `sandbox-exec` and `bubblewrap` confinement is unverified on macOS and Linux and unavailable on Windows; confinement by default is a Production Baseline item and is deferred.
+- The ledger can be checked against signed checkpoints kept elsewhere (`cloak daemon --anchor-file`, `cloak verify --anchor-file`). That catches a swapped or rolled-back ledger only if the checkpoint file is somewhere its owner cannot rewrite; removing the newest checkpoints from the end of the file is not detectable.
 - Once a session has read untrusted content it is tainted, and even local reads then need approval. This is a deliberate default, kept even though it costs approvals: a benign six-call workflow needed five in the red-team suite.
 - Only Windows has been verified.
 

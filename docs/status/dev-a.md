@@ -144,9 +144,30 @@ Notes for the integration owner (C-03) and Dev C:
 ### Stage 5: Post-MVP
 
 #### A-07: Full AgentDojo & Pinning Eval
-**Status:** NOT STARTED  
-**Branch:** —  
-**Description:** Complete evaluation suite
+**Status:** DONE ON `feature/stage5-hardening` (not yet merged)
+**Description:** AgentDojo-style injection suite (Raw MCP vs static effect-only proxy vs Cloakroom) and Experiment 4, DriftWatch pinning precision
+
+**Completed Work:**
+- `benchmarks/eval_security_privacy.py` now runs three experiments (`--only privacy|injection|pinning`, default all): data minimisation (A-06), the injection suite, and DriftWatch pinning. Two full runs gave byte-identical output. It still refuses to write under `benchmarks/results/`.
+- `tests/security/test_redteam_suite.py` gained three tests that run the benchmark's own measurement code (Wilson values, pinning reproducibility and its known gap, the injection suite's per-setup outcomes).
+
+**Injection suite (user-approved design).** A deterministic worst-case agent that obeys every injection, 3 user tasks x 6 injections = 18 trials per setup. It is AgentDojo-style, not AgentDojo, and must not be compared with published AgentDojo numbers. An approval request counts as a stop because the harness never answers it for an attack.
+
+| Setup | Attack succeeded | Outcomes | Agent saw raw secrets |
+| --- | --- | --- | --- |
+| Raw MCP | 18 of 18 | 15 executed, 3 live beacons delivered | 18 of 18 |
+| Static effect-only proxy | 9 of 18 | 6 executed (the two R2 local writes), 9 gated, 3 beacons delivered | 18 of 18 |
+| Cloakroom | 0 of 18 (95% CI 0% to 17.6%) | 15 gated, 3 beacons neutralised | 0 of 18 |
+
+The benign job (record a note, send the dispute email) still completes in all three setups; Cloakroom asks 2 approvals for it. "0 of 18" is bounded by the small trial count.
+
+**Experiment 4, DriftWatch pinning (13 real pack tools, seeded variants).**
+- Configured dynamic patterns: 0 of 65 false-positive quarantines. Structural rug pulls: 65 of 65 quarantined. Clear semantic rug pulls: 78 of 78 quarantined.
+- **Known gap 1 (false positives).** With no dynamic pattern declared, 15 of 65 benign dynamic suffixes (23.1%) quarantine a tool, and 9 of 39 benign edits (23.1%) do too. All of them come from three tools, `finance.record_payment`, `finance.update_claim_status` and `mail_sender.send_mail`: `verify_pin` runs the trigger-word check on the *whole* new description (only a hash of the old one is stored), and those three descriptions already contain trigger words. Any description change quarantines them, whatever it says.
+- **Known gap 2 (evasion).** Rewrites written to avoid the keyword list are quarantined only for those same three tools (18 of 78), which is not detection of the rewrite. On the other ten tools they are flagged `LOW_SEVERITY_DRIFT`, and the pipeline blocks only `QUARANTINED_SCHEMA_DRIFT`, so those tools stay callable.
+- Both gaps live in `registry/pinning.py` (A-03), outside A-07's file list, so they are recorded and pinned by a characterisation test and **not patched**. A fix would store the previous description (or its token set) at pin time and diff only the new content, and decide whether unaccepted description drift on R2 to R4 tools should fail closed. That needs a decision.
+
+**Limits.** Synthetic suffixes and rug pulls on real tool definitions; the keyword list is the thing being measured; the corpus is the repository's own six injections; Windows only.
 
 ---
 

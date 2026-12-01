@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from hmac import compare_digest
 from pathlib import Path
-from threading import Lock
+from threading import Lock, RLock
 from time import monotonic, time
 from typing import Any, Literal, cast
 from uuid import uuid4
@@ -205,7 +205,19 @@ class LedgerStore:
         *,
         clock: Callable[[], datetime] = _utc_now,
         verify_snapshot_receipt: Callable[[PreparedCall, SnapshotReceipt], bool] | None = None,
+        reuse_connection: bool = False,
     ) -> None:
+        """Open (creating if needed) the ledger.
+
+        By default every transaction opens its own connection. A long-running owner (the
+        daemon) passes ``reuse_connection=True`` to keep one connection for its lifetime, which
+        avoids re-opening the database and its write-ahead log for each of the several
+        transactions a single call makes. Every commit still uses the ledger's own
+        ``synchronous`` setting, so durability is unchanged. The owner must call ``close()``.
+        """
+        self._reuse_connection = reuse_connection
+        self._shared: sqlite3.Connection | None = None
+        self._shared_lock = RLock()
         self._db_path = (RuntimePaths().ledger_db if db_path is None else db_path).absolute()
         self._clock = clock
         self._verify_snapshot_receipt = verify_snapshot_receipt
@@ -236,13 +248,30 @@ class LedgerStore:
             raise LedgerError() from None
         return now
 
+    def close(self) -> None:
+        """Release the reused connection, if any. Safe to call more than once."""
+        with self._shared_lock:
+            shared, self._shared = self._shared, None
+            if shared is not None:
+                shared.close()
+
     @contextmanager
     def _read(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
         try:
-            with closing(get_connection(self._db_path)) as conn, conn:
-                conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-                self._require_chain(conn)
-                yield conn
+            if self._reuse_connection:
+                with self._shared_lock:
+                    if self._shared is None:
+                        self._shared = get_connection(self._db_path, shared=True)
+                    conn = self._shared
+                    with conn:
+                        conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                        self._require_chain(conn)
+                        yield conn
+            else:
+                with closing(get_connection(self._db_path)) as conn, conn:
+                    conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                    self._require_chain(conn)
+                    yield conn
         except (KeyError, TypeError, ValueError, OSError, sqlite3.Error):
             raise LedgerError() from None
 
@@ -962,6 +991,22 @@ class LedgerStore:
             entries = [dict(row) for row in cursor.fetchall()]
 
         return _verify_chain(entries)
+
+    def tail(self) -> tuple[int, str] | None:
+        """Sequence number and hash of the newest entry, or ``None`` for an empty ledger."""
+        with self._read() as conn:
+            row = conn.execute(
+                "SELECT seq_no, entry_hash FROM wal_entries ORDER BY seq_no DESC LIMIT 1"
+            ).fetchone()
+        return None if row is None else (int(row["seq_no"]), str(row["entry_hash"]))
+
+    def entry_hash_at(self, seq_no: int) -> str | None:
+        """Hash of the entry at a sequence number, or ``None`` if the ledger has none there."""
+        with self._read() as conn:
+            row = conn.execute(
+                "SELECT entry_hash FROM wal_entries WHERE seq_no = ?", (seq_no,)
+            ).fetchone()
+        return None if row is None else str(row["entry_hash"])
 
     def get_trusted_contacts(self) -> frozenset[str]:
         """Retrieve user-promoted trusted contact addresses.

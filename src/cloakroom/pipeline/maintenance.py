@@ -18,6 +18,12 @@ from cloakroom.configuration.paths import RuntimePaths
 from cloakroom.errors import CloakroomError, GatewayError
 from cloakroom.gateway.daemon_lock import DaemonLock
 from cloakroom.ledger import LedgerStore
+from cloakroom.ledger.anchoring import (
+    AnchorError,
+    FileAnchor,
+    anchor_ledger,
+    verify_against_anchors,
+)
 from cloakroom.ports import RollbackReport, WalStatus
 from cloakroom.registry import Registry
 from cloakroom.snapshots import SnapshotEngine, SnapshotStore
@@ -111,12 +117,38 @@ def purge_vault(
         return storage.purge_older_than(older_than)
 
 
-def verify_ledger(paths: RuntimePaths) -> tuple[bool, str]:
-    """Check the signed hash chain of the execution ledger."""
+def verify_ledger(paths: RuntimePaths, anchor_path: Path | None = None) -> tuple[bool, str]:
+    """Check the signed hash chain of the execution ledger, and its anchors if given."""
     if not paths.ledger_db.is_file():
         return False, "No ledger exists in this profile."
-    ok, detail = LedgerStore(paths.ledger_db).verify_chain()
-    return ok, "The ledger chain and every signature verify." if ok else (detail or "Chain broken.")
+    ledger = LedgerStore(paths.ledger_db)
+    ok, detail = ledger.verify_chain()
+    if not ok:
+        return False, detail or "Chain broken."
+    if anchor_path is None:
+        return True, "The ledger chain and every signature verify."
+    report = verify_against_anchors(ledger, FileAnchor(anchor_path))
+    if not report.ok:
+        return False, "Anchor check failed: " + "; ".join(report.problems)
+    if report.anchors == 0:
+        return True, "The ledger verifies. The anchor file holds no checkpoints yet."
+    return True, (
+        f"The ledger chain and every signature verify, and the ledger matches all "
+        f"{report.anchors} anchored checkpoint(s) (newest at entry {report.latest_seq_no})."
+    )
+
+
+def anchor_ledger_now(paths: RuntimePaths, anchor_path: Path) -> str:
+    """Append one signed checkpoint of the ledger's head to ``anchor_path``."""
+    if not paths.ledger_db.is_file():
+        raise MaintenanceError("No ledger exists in this profile.")
+    try:
+        anchor = anchor_ledger(LedgerStore(paths.ledger_db), FileAnchor(anchor_path))
+    except AnchorError as error:
+        raise MaintenanceError(error.reason) from None
+    if anchor is None:
+        return "Nothing new to anchor: the ledger has not moved since the last checkpoint."
+    return f"Anchored the ledger at entry {anchor.seq_no}."
 
 
 def operator_undo(

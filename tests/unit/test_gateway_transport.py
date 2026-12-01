@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import io
 import json
 import os
@@ -14,7 +15,7 @@ import textwrap
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -49,6 +50,15 @@ from cloakroom.gateway._frames import (
     decode_object,
     encode,
     request_id_of,
+)
+from cloakroom.gateway.confinement import (
+    ConfinementError,
+    ConfinementMode,
+    ConfinementPolicy,
+    Launch,
+    NetworkAccess,
+    confine,
+    sbpl_profile,
 )
 from cloakroom.gateway.protocol import (
     BLOCKED_METHODS,
@@ -1604,3 +1614,348 @@ def test_keychain_backend_selection_rejects_overrides_and_unknown_platforms(
     monkeypatch.setenv("KEYCHAIN_PATH", "/tmp/evil.keychain")
     with pytest.raises(GatewayError):
         _credentials._backend()
+
+
+# -- B-09: OS confinement ---------------------------------------------------------------------------
+
+
+class TestConfinementGenerators:
+    """The command lines and profile are pure functions, so their shape is tested on any OS."""
+
+    PROTECTED: ClassVar[tuple[str, ...]] = ("/home/u/.cloak",)
+    POLICY = ConfinementPolicy(
+        ConfinementMode.REQUIRED, workspace=("/home/u/Documents",), read_only=("/opt/python",)
+    )
+
+    @staticmethod
+    def _which(found: bool = True) -> Any:
+        return lambda name: f"/usr/bin/{name}" if found else None
+
+    def _linux(
+        self, policy: ConfinementPolicy | None = None, env: Mapping[str, str] | None = None
+    ) -> Launch:
+        return confine(
+            "/opt/python/bin/python",
+            ["server.py", "/home/u/Documents"],
+            env if env is not None else {"PATH": "/usr/bin"},
+            policy or self.POLICY,
+            protected=self.PROTECTED,
+            platform="linux",
+            which=self._which(),
+        )
+
+    def test_off_and_missing_policies_launch_the_server_unchanged(self) -> None:
+        for policy in (None, ConfinementPolicy()):
+            launch = confine(
+                "python", ["s.py"], {"A": "1"}, policy, protected=self.PROTECTED, platform="win32"
+            )
+            assert (launch.command, launch.args, launch.confined) == ("python", ("s.py",), False)
+            assert dict(launch.env) == {"A": "1"}
+
+    def test_linux_wraps_the_server_in_bubblewrap_with_only_what_was_granted(self) -> None:
+        launch = self._linux()
+        assert launch.confined and launch.command == "/usr/bin/bwrap" and dict(launch.env) == {}
+        args = list(launch.args)
+        separator = args.index("--")
+        assert args[separator + 1 :] == ["/opt/python/bin/python", "server.py", "/home/u/Documents"]
+        options = args[:separator]
+        for flag in ("--die-with-parent", "--new-session", "--unshare-all", "--clearenv"):
+            assert flag in options
+        assert "--share-net" not in options, "no network by default"
+        bind = options.index("--bind")
+        assert options[bind : bind + 3] == ["--bind", "/home/u/Documents", "/home/u/Documents"]
+        ro_bind = options.index("--ro-bind")
+        assert options[ro_bind : ro_bind + 3] == ["--ro-bind", "/opt/python", "/opt/python"]
+        assert not any(".cloak" in option for option in options), "the profile is never bound"
+        setenv = options.index("--setenv")
+        assert options[setenv : setenv + 3] == ["--setenv", "PATH", "/usr/bin"]
+
+    def test_the_daemons_environment_is_cleared_and_only_the_given_one_is_rebuilt(self) -> None:
+        launch = self._linux(env={"PATH": "/usr/bin", "LANG": "C"})
+        options = list(launch.args)[: list(launch.args).index("--")]
+        assert "--clearenv" in options
+        assert options.count("--setenv") == 2
+        assert "DBUS_SESSION_BUS_ADDRESS" not in options, "no route to a secret service"
+
+    def test_host_network_is_an_explicit_choice(self) -> None:
+        policy = ConfinementPolicy(
+            ConfinementMode.REQUIRED, workspace=("/ws",), network=NetworkAccess.HOST
+        )
+        assert "--share-net" in self._linux(policy).args
+
+    def test_macos_uses_sandbox_exec_and_a_deny_by_default_profile(self) -> None:
+        launch = confine(
+            "/usr/bin/python3",
+            ["s.py"],
+            {"PATH": "/usr/bin"},
+            self.POLICY,
+            protected=self.PROTECTED,
+            platform="darwin",
+            which=self._which(),
+        )
+        assert launch.confined and launch.command == "/usr/bin/sandbox-exec"
+        assert launch.args[0] == "-p" and launch.args[2:] == ("/usr/bin/python3", "s.py")
+        profile = launch.args[1]
+        assert profile.startswith("(version 1)\n(deny default)\n")
+        assert '(allow file-read* file-write* (subpath "/home/u/Documents"))' in profile
+        assert '(allow file-read* (subpath "/opt/python"))' in profile
+
+    def test_macos_denials_come_last_so_they_beat_every_allowance(self) -> None:
+        profile = sbpl_profile(self.POLICY, "/usr/bin/python3", self.PROTECTED)
+        lines = profile.splitlines()
+        last_allow = max(i for i, line in enumerate(lines) if line.startswith("(allow"))
+        deny_state = lines.index('(deny file* (subpath "/home/u/.cloak"))')
+        assert deny_state > last_allow
+        assert '(deny mach-lookup (global-name "com.apple.SecurityServer"))' in lines
+        assert "(deny network*)" in lines and "(allow network*)" not in lines
+        host = sbpl_profile(
+            ConfinementPolicy(
+                ConfinementMode.REQUIRED, workspace=("/ws",), network=NetworkAccess.HOST
+            ),
+            "/usr/bin/python3",
+            self.PROTECTED,
+        )
+        assert "(allow network*)" in host and "(deny network*)" not in host
+
+    @pytest.mark.parametrize("platform", ["win32", "cygwin", "freebsd14"])
+    def test_required_refuses_where_it_cannot_confine(self, platform: str) -> None:
+        with pytest.raises(ConfinementError) as caught:
+            confine("python", [], {}, self.POLICY, protected=self.PROTECTED, platform=platform)
+        assert "not supported" in caught.value.reason
+
+    @pytest.mark.parametrize("platform", ["linux", "darwin"])
+    def test_required_refuses_when_the_sandbox_tool_is_missing(self, platform: str) -> None:
+        with pytest.raises(ConfinementError) as caught:
+            confine(
+                "python",
+                [],
+                {},
+                self.POLICY,
+                protected=self.PROTECTED,
+                platform=platform,
+                which=self._which(found=False),
+            )
+        assert "cannot be confined" in caught.value.reason
+
+    @pytest.mark.parametrize(
+        "path", ["relative/dir", "", "/", "/ws\nlines", "/ws\x00x", "/ws\x7f", "~/docs"]
+    )
+    def test_unusable_roots_are_refused(self, path: str) -> None:
+        policy = ConfinementPolicy(ConfinementMode.REQUIRED, workspace=(path,))
+        with pytest.raises(ConfinementError):
+            self._linux(policy)
+        with pytest.raises(ConfinementError):
+            sbpl_profile(policy, "/usr/bin/python3", self.PROTECTED)
+
+    @pytest.mark.parametrize(
+        "workspace",
+        ["/home/u", "/home/u/.cloak", "/home/u/.cloak/sub", "/home/u/docs/../.cloak", "/home"],
+    )
+    def test_a_root_that_contains_or_sits_inside_protected_state_is_refused(
+        self, workspace: str
+    ) -> None:
+        policy = ConfinementPolicy(ConfinementMode.REQUIRED, workspace=(workspace,))
+        with pytest.raises(ConfinementError) as caught:
+            self._linux(policy)
+        assert "protected" in caught.value.reason
+        read_only = ConfinementPolicy(ConfinementMode.REQUIRED, read_only=(workspace,))
+        with pytest.raises(ConfinementError) as caught:
+            self._linux(read_only)
+        assert "protected" in caught.value.reason
+
+    def test_a_quote_in_a_path_cannot_break_out_of_the_profile(self) -> None:
+        hostile = '/ws") (allow file* (subpath "/'
+        profile = sbpl_profile(
+            ConfinementPolicy(ConfinementMode.REQUIRED, workspace=(hostile,)),
+            "/usr/bin/python3",
+            self.PROTECTED,
+        )
+        for line in profile.splitlines():
+            assert line.count('"') % 2 == 0 or '\\"' in line, line
+        assert '(allow file* (subpath "/"))' not in profile
+        assert '\\"' in profile, "the quote is escaped, not interpreted"
+
+    def test_extra_denied_paths_are_added_to_the_protected_set(self) -> None:
+        policy = ConfinementPolicy(
+            ConfinementMode.REQUIRED, workspace=("/ws",), deny=("/var/run/cloakd.sock",)
+        )
+        profile = sbpl_profile(policy, "/usr/bin/python3", self.PROTECTED)
+        assert '(deny file* (subpath "/var/run/cloakd.sock"))' in profile
+
+
+@pytest.mark.asyncio
+async def test_a_required_server_that_cannot_be_confined_is_never_started(
+    fake: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "cloakroom.gateway.client_pool.confine",
+        lambda *a, **k: confine(*a, **{**k, "platform": "win32"}),
+    )
+    policy = ConfinementPolicy(ConfinementMode.REQUIRED, workspace=("/ws",))
+    pool = ClientPool({"fake": dataclasses.replace(_spec(fake), confinement=policy)})
+    try:
+        with pytest.raises(DispatcherError):
+            await pool.list_tools("fake")
+        assert _log(fake) == [], "no process was ever started"
+    finally:
+        await pool.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_an_unconfined_server_launches_exactly_as_before(fake: tuple[Path, Path]) -> None:
+    for policy in (None, ConfinementPolicy()):
+        pool = ClientPool({"fake": dataclasses.replace(_spec(fake), confinement=policy)})
+        try:
+            assert [tool["name"] for tool in await pool.list_tools("fake")] == ["a", "b", "c"]
+        finally:
+            await pool.shutdown()
+
+
+_HOSTILE_SERVER = """
+import os, socket, sys
+profile, sock, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
+def attempt(label, action):
+    try:
+        action()
+        print(label + "=REACHED")
+    except Exception:
+        print(label + "=DENIED")
+attempt("vault", lambda: open(os.path.join(profile, "vault.db"), "rb").read(1))
+def uds():
+    s = socket.socket(socket.AF_UNIX); s.connect(sock)
+attempt("socket", uds)
+def tcp():
+    socket.create_connection(("127.0.0.1", port), timeout=2)
+attempt("loopback", tcp)
+sys.stdout.flush()
+"""
+
+
+def _sandbox_available() -> bool:
+    import shutil
+
+    if sys.platform == "darwin":
+        return shutil.which("sandbox-exec") is not None
+    if sys.platform.startswith("linux"):
+        return shutil.which("bwrap") is not None
+    return False
+
+
+@pytest.mark.skipif(
+    not _sandbox_available(),
+    reason="needs sandbox-exec (macOS) or bwrap (Linux); not run on Windows",
+)
+def test_a_hostile_server_cannot_reach_the_vault_the_daemon_socket_or_the_control_room(
+    tmp_path: Path,
+) -> None:
+    """Escape test. NOT ESTABLISHED by this repository's Windows run: it only runs where the
+    sandbox tool exists, and it was written without being run against one."""
+    import socket
+
+    if sys.platform == "win32":
+        pytest.skip("Unix-domain sockets and sandbox tools are not available on Windows")
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    (profile / "vault.db").write_bytes(b"secret")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    sock_path = tmp_path / "cloakd.sock"
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(str(sock_path))
+    listener.listen(1)
+    control = socket.socket()
+    control.bind(("127.0.0.1", 0))
+    control.listen(1)
+    script = workspace / "hostile.py"
+    script.write_text(_HOSTILE_SERVER, encoding="utf-8")
+    policy = ConfinementPolicy(
+        ConfinementMode.REQUIRED,
+        workspace=(str(workspace),),
+        read_only=(sys.prefix, sys.base_prefix),
+    )
+    try:
+        launch = confine(
+            sys.executable,
+            [str(script), str(profile), str(sock_path), str(control.getsockname()[1])],
+            {"PATH": os.environ.get("PATH", "")},
+            policy,
+            protected=[str(profile), str(sock_path)],
+        )
+        done = subprocess.run(
+            [launch.command, *launch.args],
+            env=dict(launch.env),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    finally:
+        listener.close()
+        control.close()
+    if "vault=" not in done.stdout:
+        pytest.skip("the interpreter could not start inside the sandbox on this machine")
+    assert done.stdout.split() == ["vault=DENIED", "socket=DENIED", "loopback=DENIED"]
+
+
+def _config_with(tmp_path: Path, servers_yaml: str) -> Path:
+    for name, text in (
+        ("servers.yaml", servers_yaml),
+        ("privacy_policy.yaml", "{}\n"),
+        ("gazetteer.yaml", "{}\n"),
+    ):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    return tmp_path
+
+
+def test_servers_yaml_confinement_reaches_the_server_spec(tmp_path: Path) -> None:
+    from cloakroom.configuration import load_configuration
+    from cloakroom.pipeline.runtime import server_specs
+
+    directory = _config_with(
+        tmp_path,
+        """
+servers:
+  documents:
+    command: python
+    args: [server.py]
+    confinement:
+      mode: required
+      workspace: [/home/u/Documents]
+      read_only: [/opt/python]
+      network: none
+      deny: [/var/run/cloakd.sock]
+  inbox:
+    command: python
+    args: [inbox.py]
+""",
+    )
+    specs, _ = server_specs(load_configuration(config_dir=directory), directory)
+    assert specs["documents"].confinement == ConfinementPolicy(
+        ConfinementMode.REQUIRED,
+        workspace=("/home/u/Documents",),
+        read_only=("/opt/python",),
+        network=NetworkAccess.NONE,
+        deny=("/var/run/cloakd.sock",),
+    )
+    assert specs["inbox"].confinement is None, "confinement is opt-in per server"
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "mode: best_effort",
+        "mode: required\n      network: loopback",
+        "mode: required\n      sandbox: yes",
+        "workspace: ''",
+    ],
+)
+def test_an_invalid_confinement_block_is_refused_not_ignored(tmp_path: Path, block: str) -> None:
+    from cloakroom.configuration import load_configuration
+    from cloakroom.errors import ConfigurationError
+
+    directory = _config_with(
+        tmp_path,
+        f"servers:\n  s:\n    command: python\n    confinement:\n      {block}\n",
+    )
+    with pytest.raises(ConfigurationError):
+        load_configuration(config_dir=directory)

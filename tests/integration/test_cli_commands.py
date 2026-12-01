@@ -150,3 +150,60 @@ async def _daemon_exit(root: Path, config: Path) -> int:
         cli.main,
         ["daemon", "--root", str(root), "--config-dir", str(config), "--no-control-room"],
     )
+
+
+def _fill_ledger(path: Path, count: int) -> None:
+    from uuid import uuid4
+
+    from cloakroom.ledger import LedgerStore
+
+    store = LedgerStore(path)
+    for _ in range(count):
+        store.append_transition(
+            {
+                "session_id": "s",
+                "tx_id": uuid4().hex,
+                "jsonrpc_req_id": str(uuid4()),
+                "traceparent": "00-" + uuid4().hex + "-" + uuid4().hex[:16] + "-01",
+                "tool_id": "server.tool",
+                "structural_schema_hash": "a" * 64,
+                "binding_hash": "b" * 64,
+                "reversibility_class": "R2",
+                "sink_class": "LOCAL_CLOSED",
+                "cloaked_args_json": "{}",
+                "status": "AWAITING_APPROVAL",
+            }
+        )
+    store.close()
+
+
+def test_anchor_and_verify_against_anchors_from_the_command_line(
+    capsys: pytest.CaptureFixture[str], root: Path, tmp_path: Path
+) -> None:
+    anchors = tmp_path / "elsewhere" / "anchors.jsonl"
+    code, _, err = run(capsys, "anchor", "--anchor-file", str(anchors), "--root", str(root))
+    assert code == 1 and "No ledger" in err
+
+    _fill_ledger(RuntimePaths(root).ledger_db, 4)
+    code, out, _ = run(capsys, "anchor", "--anchor-file", str(anchors), "--root", str(root))
+    assert code == 0 and "entry 4" in out
+    code, out, _ = run(capsys, "anchor", "--anchor-file", str(anchors), "--root", str(root))
+    assert code == 0 and "Nothing new" in out
+
+    code, out, _ = run(capsys, "verify", "--anchor-file", str(anchors), "--root", str(root))
+    assert code == 0 and "1 anchored checkpoint" in out
+    code, out, _ = run(capsys, "verify", "--root", str(root))
+    assert code == 0 and "anchor" not in out, "without --anchor-file nothing changes"
+
+    lines = anchors.read_text(encoding="utf-8").splitlines()
+    anchors.write_text(lines[0].replace('"seq_no":4', '"seq_no":3') + "\n", encoding="utf-8")
+    code, _, err = run(capsys, "verify", "--anchor-file", str(anchors), "--root", str(root))
+    assert code == 1 and "Anchor check failed" in err
+
+
+def test_daemon_and_verify_accept_the_anchor_options(capsys: pytest.CaptureFixture[str]) -> None:
+    parser = cli._build_parser()
+    parsed = parser.parse_args(["daemon", "--anchor-file", "a.jsonl", "--anchor-interval", "60"])
+    assert parsed.anchor_file == "a.jsonl" and parsed.anchor_interval == 60.0
+    assert parser.parse_args(["verify", "--anchor-file", "a.jsonl"]).anchor_file == "a.jsonl"
+    capsys.readouterr()

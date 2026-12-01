@@ -58,7 +58,10 @@ def compose_pipeline(
     try:
         registry = Registry(bindings_path, paths.mcp_lock)
         snapshots = SnapshotEngine(registry, snapshot_store or SnapshotStore(paths.snapshots_dir))
-        ledger = LedgerStore(paths.ledger_db, verify_snapshot_receipt=snapshots.verify_receipt)
+        ledger = LedgerStore(
+            paths.ledger_db, verify_snapshot_receipt=snapshots.verify_receipt, reuse_connection=True
+        )
+        stack.callback(ledger.close)
         try:
             vault_storage = stack.enter_context(VaultStorage.open())
         except VaultError:  # first run: nothing is enrolled yet

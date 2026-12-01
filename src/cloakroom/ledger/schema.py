@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import stat
+import time
 from contextlib import closing, suppress
 from pathlib import Path
 
@@ -17,6 +18,10 @@ _PRAGMAS = (
     "PRAGMA recursive_triggers=ON;",
     "PRAGMA busy_timeout=1000;",
 )
+
+# Opening right after a hard kill can fail transiently (see ``get_connection``).
+_OPEN_ATTEMPTS = 40
+_OPEN_RETRY_SECONDS = 0.1
 
 # Append-only WAL entries table
 _WAL_ENTRIES_TABLE = """
@@ -195,11 +200,13 @@ def initialize_ledger_db(db_path: Path) -> None:
             conn.execute("PRAGMA user_version = 1")
 
 
-def get_connection(db_path: Path) -> sqlite3.Connection:
+def get_connection(db_path: Path, *, shared: bool = False) -> sqlite3.Connection:
     """Get a connection to ledger database with pragmas applied.
 
     Args:
         db_path: Path to ledger.db file
+        shared: Allow the connection to be used from more than one thread. The caller then owns
+            serialising its use (``LedgerStore`` does, under one lock).
 
     Returns:
         SQLite connection with pragmas applied
@@ -207,12 +214,28 @@ def get_connection(db_path: Path) -> sqlite3.Connection:
     info = db_path.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise sqlite3.DatabaseError("Invalid ledger file.")
-    conn = sqlite3.connect(db_path.absolute().as_uri() + "?mode=rw", timeout=1.0, uri=True)
-    conn.row_factory = sqlite3.Row
-    try:
-        for pragma in _PRAGMAS:
-            conn.execute(pragma)
-    except sqlite3.Error:
-        conn.close()
-        raise
-    return conn
+    for attempt in range(_OPEN_ATTEMPTS):
+        conn = sqlite3.connect(
+            db_path.absolute().as_uri() + "?mode=rw",
+            timeout=1.0,
+            uri=True,
+            check_same_thread=not shared,
+        )
+        conn.row_factory = sqlite3.Row
+        try:
+            for pragma in _PRAGMAS:
+                conn.execute(pragma)
+        except sqlite3.OperationalError as error:
+            conn.close()
+            # A process killed while it held the ledger open leaves its write-ahead log behind.
+            # On Windows the first open afterwards can fail for a moment, until the dead
+            # process's file locks are released. That is the only error retried, and only briefly.
+            if "disk I/O error" not in str(error) or attempt == _OPEN_ATTEMPTS - 1:
+                raise
+            time.sleep(_OPEN_RETRY_SECONDS)
+        except sqlite3.Error:
+            conn.close()
+            raise
+        else:
+            return conn
+    raise sqlite3.OperationalError("unreachable")  # pragma: no cover

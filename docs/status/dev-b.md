@@ -80,20 +80,49 @@ Notes for the integration owner (C-03):
 
 ### Stage 5: Post-MVP
 
-#### B-08: Write-Path Optimization
-**Status:** NOT STARTED  
-**Branch:** —  
-**Description:** Optimize write performance
+#### B-08: Profile-Driven Ledger Write-Path Optimization
+**Status:** DONE ON `feature/stage5-hardening` (not yet merged)
+**Description:** Profile the ledger's per-call cost and remove the connection overhead, keeping every commit durable
 
-#### B-09: OS Confinement & Anchoring
-**Status:** NOT STARTED  
-**Branch:** —  
-**Description:** Implement OS-level confinement
+**Profile first (Windows, `synchronous=FULL`, per call).** One call makes 8 to 13 ledger transactions, 5 or 6 of them writes. With one connection per transaction the ledger cost about 54 to 83 ms of a 149 to 172 ms call, split into setup 22 to 39 ms (a fresh connection's first file touch is about 2 to 3 ms), body 5 to 13 ms and commit-plus-close 28 to 37 ms. Total fsync is only about 24 to 28 ms (a `synchronous=OFF` diagnostic run), and the three non-critical fsyncs could save under 14 ms, so relaxing fsync was not the best lever.
+
+**Change (user-approved: connection reuse, opt-in).**
+- `LedgerStore(..., reuse_connection=True)` keeps one connection for its lifetime behind a lock; `close()` releases it. `compose_pipeline` turns it on and registers `close` on its exit stack. A plain `LedgerStore()` is unchanged (one connection per transaction), so the CLI, replay and tests behave as before.
+- **No durability change.** Every commit still uses `synchronous=FULL`, including `DISPATCHED`; a test asserts the reused connection reports `synchronous=FULL` and `journal_mode=wal`. No transaction was merged or split, so the pre-dispatch `DISPATCHED` fsync invariant is untouched. No port changed.
+
+**Measured result (same 30-call sequence, in-repo `--ledger-profile`).** Ledger cost per call falls to about 11 to 16 ms (setup 3.5 to 6 ms, commit 5 ms). Median call time: R0 149 to 108 ms, R2 172 to 115 ms, R4 171 to 106 ms (28 to 38% lower). Controlled 100-call comparisons, two rounds each, agree: R0 p50 182/186 to 143/136 ms, R2 233/234 to 161/164 ms, R4 258/257 to 200/185 ms; p95 improved or held.
+
+**Crash recovery, parity checked.** The test file now runs every ledger test in both modes (75 tests pass); the Gate 1 to 3 end-to-end tests pass, including the crash scenario; and the benchmark's real hard kill of a child process recovered 5 of 5 as `UNCERTAIN` with a verifying chain and nothing resent, the same as before.
+
+**One regression found and fixed on the way.** With a reused connection a killed process leaves its `-wal` and `-shm` behind (the old design deleted them on every close), and on Windows the first open right afterwards failed for under half a second with `disk I/O error`. `get_connection` now retries only that error, for at most 4 s, closing each failed attempt; any other error is raised at once. Covered by three unit tests.
+
+**Not established / limits.**
+- Benchmark latency is noisy on this machine. One full benchmark run after the change gave R4 p50 405 ms (p95 631 ms), worse than before, while the same run's R0 and R2 improved and four other runs of R4 (isolated or controlled) gave 176 to 213 ms. I could not reproduce the 405 ms run and have not found its cause; treat single-run R4 figures with caution.
+- Crash testing here is a process kill. A power loss or OS crash is not exercised, though no commit was made less durable.
+- Windows only.
+
+#### B-09: OS Confinement & External Checkpoint Anchoring
+**Status:** DONE ON `feature/stage5-hardening` (not yet merged); macOS and Linux enforcement NOT ESTABLISHED
+**Description:** Opt-in OS confinement of downstream servers, and signed ledger checkpoints kept outside the ledger
+
+**Decisions (user-approved).** Confinement is generators plus fail-closed: pure functions build the macOS `sandbox-exec` profile and the Linux `bwrap` command, tested on any OS; a server is spawned confined only on macOS or Linux; it is off by default and opt-in per server; `required` on a platform that cannot confine (Windows) refuses to start the server and never runs it unconfined. Anchoring targets an append-only file path (works on Windows with no extra tools); git is not used.
+
+**Confinement (`gateway/confinement.py`, `gateway/client_pool.py`).**
+- Linux: `bwrap` starts from an empty filesystem and gains only the listed roots; `--unshare-all` (no network unless `network: host`), `--die-with-parent`, `--new-session`, and a cleared environment rebuilt from the pool's allowlist, so `~/.cloak`, the daemon's socket and a secret-service address are not reachable.
+- macOS: a `(deny default)` profile with allowances for the listed roots, explicit denials of `~/.cloak`, extra paths and the keychain services placed last so they win, and `(deny network*)` unless `network: host`.
+- A root that contains or sits inside a protected path, a relative path, a path with control characters, and `/` are refused; quotes in a path are escaped in the profile.
+- `ServerSpec.confinement` is applied in `ClientPool._spawn` before any process is created; a refusal becomes a `DispatcherError` and the server never starts. `servers.yaml` accepts a `confinement:` block (invalid blocks are rejected, not ignored). Documented in `docs/CONFIGURATION.md`.
+- Tests: 28 generator, pool and escape-test cases (27 run on Windows, 1 skipped) plus 5 configuration cases, all passing on Windows. **The hostile-server escape test (reads the vault, connects to a Unix socket and to the Control Room's loopback port) is written but skipped on Windows. It has not been run against `sandbox-exec` or `bwrap`, so whether those tools enforce the generated rules is NOT ESTABLISHED.** The macOS profile in particular is a conservative baseline written without a Mac and may need allowances to let some servers start.
+- `network: host` makes the host's loopback, and so the Control Room, reachable from the server; the Control Room's own login still applies, but it is the one configuration that weakens the isolation.
+
+**Anchoring (`ledger/anchoring.py`).** `cloak daemon --anchor-file PATH` appends a signed checkpoint (sequence number and hash of the newest entry) at start, every `--anchor-interval` seconds, and at shutdown; `cloak anchor` writes one by hand; `cloak verify --anchor-file PATH` checks them. Each record carries the digest of the one before it and is signed with the ledger key, so an edited, deleted or reordered record is detected. Checking the ledger against its anchors catches a ledger swapped for another valid one and a ledger rolled back. It refuses to anchor a ledger that does not verify or is behind its latest anchor, and refuses to extend a broken anchor file. Tests: 15 unit tests (each run in both connection modes, 30 cases), 2 CLI tests and an end-to-end stage in which a swapped ledger passes plain `cloak verify` and is caught by `verify --anchor-file`.
+- **Limits, stated and pinned by a test.** Removing the newest records from the end of the file cannot be seen from the file alone, so the target must be on a separate medium or an append-only share. An attacker who also holds the signing key can forge both. The file is only as append-only as its location.
+
+**Also.** Added `LedgerStore.tail()` and `entry_hash_at()` and `signing.public_key_id()`.
 
 #### B-10: Control Room UI Polish
-**Status:** NOT STARTED  
-**Branch:** —  
-**Description:** Polish control room interface
+**Status:** DEFERRED by the user's decision (2026-12-02)
+**Description:** Visual and accessibility polish of `controlroom/static/`. Not done: another developer is building the new UI in the top-level `frontend/` folder, and the dashboard served today is to stay as it is for now. Revisit when the new frontend lands; the security checks it must keep (strict CSP, `textContent`-only rendering, no inline scripts) are covered by `tests/unit/test_controlroom.py`.
 
 ---
 
