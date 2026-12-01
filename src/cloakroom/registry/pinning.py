@@ -115,9 +115,7 @@ class PinningEngine:
         canonical = canonical_object(structural_record)
         return hashlib.sha256(canonical).hexdigest()
 
-    def compute_description_hash(
-        self, description: str, dynamic_patterns: tuple[str, ...]
-    ) -> str:
+    def compute_description_hash(self, description: str, dynamic_patterns: tuple[str, ...]) -> str:
         """
         Compute Tier-2 semantic description hash.
 
@@ -213,9 +211,7 @@ class PinningEngine:
             )
 
         # Compute current hashes
-        current_structural = self.compute_structural_hash(
-            tool_name, input_schema, binding_hash
-        )
+        current_structural = self.compute_structural_hash(tool_name, input_schema, binding_hash)
         current_description = self.compute_description_hash(description, dynamic_patterns)
 
         # Tier 1: Structural drift → immediate quarantine
@@ -260,9 +256,7 @@ class PinningEngine:
             severity_reasons=(),
         )
 
-    def accept_pin(
-        self, server_id: str, tool_name: str, approver: str, lock_path: Path
-    ) -> str:
+    def accept_pin(self, server_id: str, tool_name: str, approver: str, lock_path: Path) -> str:
         """
         Accept a low-severity drift and update pin.
 

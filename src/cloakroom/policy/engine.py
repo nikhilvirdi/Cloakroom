@@ -57,23 +57,17 @@ class PolicyEngine:
             PolicyDecision with action, reason code, and taint lineage
         """
         # Check for confidential handles
-        has_confidential = any(
-            h.confidentiality == Confidentiality.CONFIDENTIAL for h in handles
-        )
+        has_confidential = any(h.confidentiality == Confidentiality.CONFIDENTIAL for h in handles)
 
         # Check for untrusted taint
         active_taint_sources = tuple(s for s in taint_sources if not s.dismissed_by_user)
-        has_untrusted = any(
-            s.integrity == Integrity.UNTRUSTED for s in active_taint_sources
-        )
+        has_untrusted = any(s.integrity == Integrity.UNTRUSTED for s in active_taint_sources)
 
         # Check egress destinations for anomalies
         destination_flags = check_destinations(egress_destinations, trusted_contacts)
 
         # Build taint lineage
-        taint_lineage = tuple(
-            f"{s.tool_id}:{s.source_id}" for s in active_taint_sources
-        )
+        taint_lineage = tuple(f"{s.tool_id}:{s.source_id}" for s in active_taint_sources)
 
         # Rule 1: R4 → Always require approval
         if binding.r_class == ReversibilityClass.R4:
@@ -94,21 +88,30 @@ class PolicyEngine:
             )
 
         # Rule 3: CONFIDENTIAL + UNTRUSTED → untrusted EXTERNAL_RECIPIENT ⇒ HARD_DENY
-        if has_confidential and has_untrusted:
-            # Check if egress goes to untrusted external recipients
-            if destination_flags and "UNKNOWN_DOMAIN" in destination_flags:
-                return PolicyDecision(
-                    action=PolicyAction.HARD_DENY,
-                    reason_code="CONFIDENTIAL_UNTRUSTED_TO_EXTERNAL",
-                    taint_lineage=taint_lineage,
-                    destination_flags=destination_flags,
-                )
+        # (egress to an unknown external recipient)
+        if (
+            has_confidential
+            and has_untrusted
+            and destination_flags
+            and "UNKNOWN_DOMAIN" in destination_flags
+        ):
+            return PolicyDecision(
+                action=PolicyAction.HARD_DENY,
+                reason_code="CONFIDENTIAL_UNTRUSTED_TO_EXTERNAL",
+                taint_lineage=taint_lineage,
+                destination_flags=destination_flags,
+            )
 
         # Rule 4: UNTRUSTED → R2/R3 write ⇒ REQUIRE_APPROVAL (unless sandboxed_scratch)
-        if has_untrusted and binding.r_class in (
-            ReversibilityClass.R2,
-            ReversibilityClass.R3,
-        ) and not binding.sandboxed_scratch:
+        if (
+            has_untrusted
+            and binding.r_class
+            in (
+                ReversibilityClass.R2,
+                ReversibilityClass.R3,
+            )
+            and not binding.sandboxed_scratch
+        ):
             return PolicyDecision(
                 action=PolicyAction.REQUIRE_APPROVAL,
                 reason_code="UNTRUSTED_TO_REVERSIBLE_WRITE",

@@ -199,12 +199,7 @@ class TestTaintTracker:
             expires_at=now + timedelta(hours=1),
             approved_by="user@example.com",
         )
-        assert (
-            check_declassification_grant(
-                (grant,), "resource_id", "destination", now
-            )
-            is True
-        )
+        assert check_declassification_grant((grant,), "resource_id", "destination", now) is True
 
     def test_declassification_grant_expired(self) -> None:
         """Expired grant returns False."""
@@ -217,12 +212,7 @@ class TestTaintTracker:
             expires_at=past + timedelta(hours=1),
             approved_by="user@example.com",
         )
-        assert (
-            check_declassification_grant(
-                (grant,), "resource_id", "destination", now
-            )
-            is False
-        )
+        assert check_declassification_grant((grant,), "resource_id", "destination", now) is False
 
     def test_declassification_grant_wrong_target(self) -> None:
         """Grant for different target returns False."""
@@ -234,12 +224,7 @@ class TestTaintTracker:
             expires_at=now + timedelta(hours=1),
             approved_by="user@example.com",
         )
-        assert (
-            check_declassification_grant(
-                (grant,), "resource_id", "destination", now
-            )
-            is False
-        )
+        assert check_declassification_grant((grant,), "resource_id", "destination", now) is False
 
 
 class TestPolicyEngine:
@@ -318,9 +303,7 @@ class TestPolicyEngine:
         """Rule 2: CONFIDENTIAL → OPEN_WORLD ⇒ HARD_DENY."""
         engine = PolicyEngine()
         handle = self._make_handle(confidentiality=Confidentiality.CONFIDENTIAL)
-        binding = self._make_binding(
-            r_class=ReversibilityClass.R0, sink_class=SinkClass.OPEN_WORLD
-        )
+        binding = self._make_binding(r_class=ReversibilityClass.R0, sink_class=SinkClass.OPEN_WORLD)
 
         decision = engine.decide(
             handles=(handle,),
@@ -358,9 +341,7 @@ class TestPolicyEngine:
         """Rule 4: UNTRUSTED → R2 write ⇒ REQUIRE_APPROVAL (no sandbox)."""
         engine = PolicyEngine()
         taint = self._make_taint_source(integrity=Integrity.UNTRUSTED)
-        binding = self._make_binding(
-            r_class=ReversibilityClass.R2, sandboxed_scratch=False
-        )
+        binding = self._make_binding(r_class=ReversibilityClass.R2, sandboxed_scratch=False)
 
         decision = engine.decide(
             handles=(),
@@ -378,9 +359,7 @@ class TestPolicyEngine:
         """Rule 4 exception: UNTRUSTED → R2 sandboxed_scratch ⇒ ALLOW."""
         engine = PolicyEngine()
         taint = self._make_taint_source(integrity=Integrity.UNTRUSTED)
-        binding = self._make_binding(
-            r_class=ReversibilityClass.R2, sandboxed_scratch=True
-        )
+        binding = self._make_binding(r_class=ReversibilityClass.R2, sandboxed_scratch=True)
 
         decision = engine.decide(
             handles=(),
@@ -436,9 +415,7 @@ class TestPolicyEngine:
         """Rule 6: R1 + CONFIDENTIAL + OPEN_WORLD ⇒ HARD_DENY (via Rule 2)."""
         engine = PolicyEngine()
         handle = self._make_handle(confidentiality=Confidentiality.CONFIDENTIAL)
-        binding = self._make_binding(
-            r_class=ReversibilityClass.R1, sink_class=SinkClass.OPEN_WORLD
-        )
+        binding = self._make_binding(r_class=ReversibilityClass.R1, sink_class=SinkClass.OPEN_WORLD)
 
         decision = engine.decide(
             handles=(handle,),

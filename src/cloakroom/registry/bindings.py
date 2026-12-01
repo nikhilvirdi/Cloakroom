@@ -44,15 +44,15 @@ class _BindingRecord(BaseModel):
         """Convert string enum values to enum instances."""
         if not isinstance(data, dict):
             return data
-        
+
         # Convert r_class string to enum
         if "r_class" in data and isinstance(data["r_class"], str):
             data = {**data, "r_class": ReversibilityClass[data["r_class"]]}
-        
+
         # Convert sink_class string to enum
         if "sink_class" in data and isinstance(data["sink_class"], str):
             data = {**data, "sink_class": SinkClass[data["sink_class"]]}
-        
+
         return data
 
 
