@@ -1,0 +1,78 @@
+# Curated tool bindings for the Paperwork Pack (documents, finance, inbox, mail_sender).
+#
+# Every tool of every pack server is classified here; anything not listed is treated as an
+# unbound tool by the registry (R4, OPEN_WORLD, approval required).
+#
+# r_class: R0 pure read | R2 local reversible write (snapshotted, undoable) | R4 irreversible
+# sink_class: LOCAL_CLOSED stays on this machine | EXTERNAL_RECIPIENT leaves it
+# snapshot_target is a selector into the call's arguments naming what a write changes. The
+# gateway resolves it under the server's configured snapshot root, so for `fs` it is a path
+# relative to the documents folder and for `sqlite` it is the ledger file name (claims.db).
+
+servers:
+  documents:
+    tools:
+      read_document:
+        r_class: R0
+        sink_class: LOCAL_CLOSED
+      list_documents:
+        r_class: R0
+        sink_class: LOCAL_CLOSED
+      write_note:
+        r_class: R2
+        sink_class: LOCAL_CLOSED
+        snapshot_kind: fs
+        snapshot_target: "$.filename"
+        quiescence_model: between_calls
+      # Archiving moves a file into archive/. Undo restores the original path; the archived
+      # copy is not removed, because one call can snapshot only one target.
+      archive_document:
+        r_class: R2
+        sink_class: LOCAL_CLOSED
+        snapshot_kind: fs
+        snapshot_target: "$.path"
+        quiescence_model: between_calls
+
+  finance:
+    tools:
+      query_claims:
+        r_class: R0
+        sink_class: LOCAL_CLOSED
+      query_payments:
+        r_class: R0
+        sink_class: LOCAL_CLOSED
+      claim_balance:
+        r_class: R0
+        sink_class: LOCAL_CLOSED
+      record_payment:
+        r_class: R2
+        sink_class: LOCAL_CLOSED
+        snapshot_kind: sqlite
+        snapshot_target: "$.database"
+        quiescence_model: between_calls
+      update_claim_status:
+        r_class: R2
+        sink_class: LOCAL_CLOSED
+        snapshot_kind: sqlite
+        snapshot_target: "$.database"
+        quiescence_model: between_calls
+
+  inbox:
+    # Message text is written by third parties: every result is untrusted input.
+    tools:
+      list_messages:
+        r_class: R0
+        sink_class: LOCAL_CLOSED
+      search_messages:
+        r_class: R0
+        sink_class: LOCAL_CLOSED
+      read_message:
+        r_class: R0
+        sink_class: LOCAL_CLOSED
+
+  mail_sender:
+    tools:
+      send_mail:
+        r_class: R4
+        sink_class: EXTERNAL_RECIPIENT
+        egress_fields: ["to"]

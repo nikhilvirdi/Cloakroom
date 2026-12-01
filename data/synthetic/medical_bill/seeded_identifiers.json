@@ -1,0 +1,19 @@
+{
+  "description": "Every identifier seeded into the corpus, recorded independently of any detector output. All values are fictional.",
+  "identifiers": [
+    {"value": "Ananya Sharma", "entity": "PERSON"},
+    {"value": "ananya.sharma@example.test", "entity": "EMAIL"},
+    {"value": "+91 90000 00001", "entity": "PHONE"},
+    {"value": "50100234567890", "entity": "ACCT"},
+    {"value": "MRN-204518", "entity": "MED_ID"},
+    {"value": "POL-77120934", "entity": "GOVID"},
+    {"value": "Lakeview General Hospital", "entity": "ORG"},
+    {"value": "Northstar Health Insurance", "entity": "ORG"}
+  ],
+  "workflow": {
+    "billed_rupees": 48500,
+    "paid_rupees": 52000,
+    "difference_rupees": 3500,
+    "explanation": "A Rs 3,500 co-payment was collected at admission and the full bill was paid again at discharge."
+  }
+}

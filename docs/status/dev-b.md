@@ -44,9 +44,18 @@ Notes for the integration owner (C-03):
 - Verified on Windows, including a live browser pass over all four views.
 
 #### B-06: Pack Servers & Init Wizard
-**Status:** NOT STARTED  
-**Branch:** —  
+**Status:** PR READY  
+**Branch:** feature/dev-b/b06-paperwork-pack-init (stacked on b05)  
 **Description:** Implement paperwork pack and onboarding
+
+Notes for the integration owner (C-03):
+- Decisions taken with the coordinator: `cloak init` leaves ONE `cloakroom` gateway entry in the host config (not one wrapper per server); env values move to the OS keychain under `cloakroom.server.<id>` (the service the gateway reads) and only the variable names go to a sidecar `server_credentials.yaml`; first-pin hashing is an injected `PinHasher`.
+- Wiring needed: `cloak init` in `cli.py` (Dev C) constructing `InitWizard` with `ConsoleIO`, `KeychainSecretStore`, a `ToolLister` built on the gateway client pool, and a registry-backed `PinHasher`; C-03 should turn `server_credentials.yaml` into `ServerSpec.credentials`.
+- Finding: the registry raises for a server that has no entry in `tool_bindings.yaml`, which would block it outright instead of treating its tools as unbound (R4, approval). The wizard therefore writes an entry for every server, even with no tools. Dev A may want an explicit unbound-server default.
+- Finance write tools take the database file name as a required, checked `database` argument so the binding selector `$.database` has something to snapshot. `documents.archive_document` undo restores the source path but leaves the archived copy (one target per call).
+- `.importlinter` does not list `onboarding` in the sibling-independence contract yet (Dev C file); the package imports only ports, errors, and configuration.
+- The plan text says to wrap each server entry; DECISIONS.md says one gateway entry. Followed DECISIONS.md, confirmed with the coordinator.
+- Mail sender talks only to a loopback SMTP sink (Mailpit default 127.0.0.1:1025); tests use an in-test asyncio sink, so no new dependency.
 
 ### Stage 4: Replay & Evaluation
 
