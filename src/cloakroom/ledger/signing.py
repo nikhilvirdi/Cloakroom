@@ -119,11 +119,18 @@ def verify_signature(entry_hash: str, signature: bytes) -> bool:
         return False
 
 
-def verify_chain(entries: list[dict[str, Any]]) -> tuple[bool, str | None]:
-    """Verify complete ledger hash chain and signatures.
+def verify_chain(
+    entries: list[dict[str, Any]], *, start_seq: int = 1, prev_hash: str = "0" * 64
+) -> tuple[bool, str | None]:
+    """Verify a ledger hash chain and signatures.
+
+    By default ``entries`` is the complete ledger from the genesis entry. To verify only a
+    tail, pass the first entry's expected ``start_seq`` and the previous entry's hash.
 
     Args:
         entries: List of entry dicts ordered by seq_no
+        start_seq: Expected seq_no of the first entry
+        prev_hash: Expected prev_hash of the first entry (the genesis value by default)
 
     Returns:
         Tuple of (is_valid, error_message)
@@ -131,9 +138,7 @@ def verify_chain(entries: list[dict[str, Any]]) -> tuple[bool, str | None]:
     if not entries:
         return True, None
 
-    prev_hash = "0" * 64  # Genesis prev_hash
-
-    for seq_no, entry in enumerate(entries, start=1):
+    for seq_no, entry in enumerate(entries, start=start_seq):
         if entry["seq_no"] != seq_no:
             return False, "Ledger sequence has a gap"
         expected_hash = compute_entry_hash(entry)
