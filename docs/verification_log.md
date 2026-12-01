@@ -121,6 +121,15 @@
 - **Not established:** R2 reflink latency (no reflink on Windows), `fullfsync` ON and OFF (a macOS-only pragma), and any POSIX or macOS figure.
 - **Caveat on the figures:** a 20-sample smoke run on the same machine, not committed, gave much lower medians (R0 about 213 ms, R4 about 857 ms). Why this run is slower (ledger growth during the run, machine load, or something else) was not investigated and is `NOT ESTABLISHED`. These are measurements of one run on one machine, not a performance budget.
 - **Verdict:** measured for Windows as above; `NOT ESTABLISHED` for macOS `fullfsync` and for reflink.
+- **Superseded, post-C-04 (2026-12-02).** The caveat above was investigated. Latency grew linearly with the number of calls already made (about 464 ms for calls 1 to 50, about 3280 ms for calls 251 to 300), because the ledger re-verified its whole signed chain and the vault re-scanned all entities and issued handles on every operation. After the cached integrity checks (ADR in `docs/DECISIONS.md`) the same 300-call probe gave about 160 ms for calls 1 to 50 and about 392 ms for calls 251 to 300, and the benchmark was re-run. `benchmarks/results/transactions_latency.json` and `.csv` now hold the re-run; the table above is kept as the earlier, growth-inflated measurement. New `synchronous=FULL` figures, 100 samples each, nearest-rank, milliseconds, 0 failed samples:
+
+  | Class | p50 | p95 | p99 |
+  | --- | --- | --- | --- |
+  | R0 | 186 | 230 | 242 |
+  | R2, AES-GCM sealed copy of a 64 KiB file | 232 | 338 | 422 |
+  | R4 (loopback SMTP, instant approval) | 270 | 354 | 390 |
+
+  The other measurements in the re-run were unchanged: 5 of 5 hard-killed processes recovered safely, 20 of 20 edit-then-undo trials reported a conflict with 0 clobbered, and 4 of 4 replay mutations were detected at the exact index. Latency still rises slowly with history (about 0.9 ms per prior call in the 300-call probe) because the vault recomputes its issued-handle root on writes; that term is not isolated by this run. Still `NOT ESTABLISHED`: reflink, `fullfsync`, and any POSIX or macOS figure.
 
 ---
 

@@ -13,7 +13,7 @@ from hashlib import sha256
 from hmac import compare_digest
 from pathlib import Path
 from threading import Lock
-from time import time
+from time import monotonic, time
 from typing import Any, Literal, cast
 from uuid import uuid4
 from weakref import WeakValueDictionary
@@ -182,6 +182,20 @@ def _decode_request_id(encoded: str) -> RequestId:
     return encoded
 
 
+# While a process holds a ledger open it re-verifies only what was appended since the last
+# verification, plus the last verified entry itself. The whole chain is verified again when the
+# store is opened, by ``verify_chain``, and at least this often. See docs/DECISIONS.md.
+FULL_VERIFY_SECONDS = 300.0
+_GENESIS = "0" * 64
+
+
+@dataclass(frozen=True, slots=True)
+class _Verified:
+    seq_no: int  # 0 when the ledger was empty
+    entry_hash: str
+    full_at: float  # monotonic time of the last complete verification
+
+
 class LedgerStore:
     """Append-only signed WAL ledger with crash recovery."""
 
@@ -196,6 +210,8 @@ class LedgerStore:
         self._clock = clock
         self._verify_snapshot_receipt = verify_snapshot_receipt
         self._handoff_lock = Lock()
+        self._verify_lock = Lock()
+        self._verified: _Verified | None = None
         self._handoffs: WeakValueDictionary[str, DispatchAuthorization] = WeakValueDictionary()
         try:
             if db_path is None:
@@ -230,12 +246,58 @@ class LedgerStore:
         except (KeyError, TypeError, ValueError, OSError, sqlite3.Error):
             raise LedgerError() from None
 
-    @staticmethod
-    def _require_chain(conn: sqlite3.Connection) -> None:
-        if not _verify_chain(
-            [dict(row) for row in conn.execute("SELECT * FROM wal_entries ORDER BY seq_no")]
-        )[0]:
-            raise LedgerError() from None
+    def _require_chain(self, conn: sqlite3.Connection) -> None:
+        """Refuse to use a ledger whose signed chain does not verify.
+
+        A complete verification runs when none is cached or the cache is older than
+        ``FULL_VERIFY_SECONDS``. Otherwise the last verified entry is re-verified in full, the
+        rows up to it must still be contiguous, and only the entries after it are verified.
+        """
+        with self._verify_lock:
+            now = monotonic()
+            known = self._verified
+            if known is None or now - known.full_at >= FULL_VERIFY_SECONDS:
+                rows = [
+                    dict(row) for row in conn.execute("SELECT * FROM wal_entries ORDER BY seq_no")
+                ]
+                if not _verify_chain(rows)[0]:
+                    self._verified = None
+                    raise LedgerError() from None
+                last = rows[-1]["entry_hash"] if rows else ""
+                self._verified = _Verified(len(rows), last, now)
+                return
+            if known.seq_no:
+                head = conn.execute(
+                    "SELECT * FROM wal_entries WHERE seq_no = ?", (known.seq_no,)
+                ).fetchone()
+                contiguous = conn.execute(
+                    "SELECT COUNT(*) FROM wal_entries WHERE seq_no <= ?", (known.seq_no,)
+                ).fetchone()[0]
+                if (
+                    head is None
+                    or contiguous != known.seq_no
+                    or head["entry_hash"] != known.entry_hash
+                    or not _verify_chain(
+                        [dict(head)], start_seq=known.seq_no, prev_hash=head["prev_hash"]
+                    )[0]
+                ):
+                    self._verified = None
+                    raise LedgerError() from None
+            tail = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT * FROM wal_entries WHERE seq_no > ? ORDER BY seq_no", (known.seq_no,)
+                )
+            ]
+            if not _verify_chain(
+                tail, start_seq=known.seq_no + 1, prev_hash=known.entry_hash or _GENESIS
+            )[0]:
+                self._verified = None
+                raise LedgerError() from None
+            if tail:
+                self._verified = _Verified(
+                    tail[-1]["seq_no"], tail[-1]["entry_hash"], known.full_at
+                )
 
     @staticmethod
     def _latest(conn: sqlite3.Connection, entry_id: str) -> sqlite3.Row:

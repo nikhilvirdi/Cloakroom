@@ -167,7 +167,7 @@ The nine-stage pipeline needs to read the signed ledger in ways the frozen `Ledg
 ### Host-facing surface (Native Passthrough)
 - Downstream tools are listed as `server_id.tool_name`; server ids use letters, digits, `_` and `-` only. `tx_begin`, `tx_undo` and `inspect_status` are reserved meta-tool names. Tools whose pin is quarantined are not listed and never dispatch.
 - Errors the host can act on use the static codes from `errors.ErrorCode`. `PENDING_APPROVAL` is a tool-level error result with `structuredContent.approval_id`, not a JSON-RPC error. `CONFLICT_STALE_STATE` is a tool-level error with a `cloak://tx/{id}/diff` reference.
-- Only results of reads (R0/R1) and resource reads taint a session. The fixed confirmation of a local write does not. `tx_begin` never resets taint. Tainted sessions fall through to `REQUIRE_APPROVAL` for local reads too (Dev A: confirm this is intended).
+- Only results of reads (R0/R1) and resource reads taint a session. The fixed confirmation of a local write does not. `tx_begin` never resets taint. Tainted sessions fall through to `REQUIRE_APPROVAL` for local reads too (kept by the user's decision; see Post-MVP follow-up decisions).
 - Results are escaped (`escape_untrusted_text`), cloaked and recorded with `record_cloaked_result`. The conflict diff is cloaked before it can reach the host and contains no raw paths.
 
 ### Snapshots and undo (Dev B)
@@ -204,6 +204,27 @@ The nine-stage pipeline needs to read the signed ledger in ways the frozen `Ledg
 - **`cloak replay`** has three subcommands. `export` writes a cloaked cassette from a ledger (scanners: known protected values from the gazetteer if `--config-dir` is given, email shapes, and digit runs of nine or more; any hit refuses the whole export). `strict` and `diff` replay a second cassette's calls, in order, against a recording (`--against`). Both exit non-zero when the replayed run regressed: any divergence for `strict`; any unseen call or a positive policy-violation delta for `diff`. The glue is `pipeline/replay_support.py`; `replay/` stays free of feature imports.
 - **Benchmark results** are committed as the raw outputs of `benchmarks/eval_security_privacy.py` and `benchmarks/eval_transactions_latency.py`. The scripts refuse to write under `benchmarks/results/`, so Dev C runs them to a scratch path and copies the files. The latency script counts failed samples by error code and leaves them out of the percentiles instead of aborting.
 - **`uv build` needs `uv_build` installed in the venv on this machine** and is run with `--no-build-isolation`, because the isolated build fails extracting its backend into uv's cache with a Windows file-lock error (os error 32). This is an environment workaround; `pyproject.toml` and `uv.lock` are unchanged.
+
+## Post-MVP follow-up decisions
+
+**Status:** accepted by the user after C-04. **Owner:** Dev C records; Dev A owns the policy engine.
+
+- **The tainted-session rule is kept.** Once a session has read untrusted content, every later call that is not an explicitly allowed case needs approval, including local `R0` reads. The cost is measured, not hidden: a benign six-call workflow needed five approvals (`tests/security/test_redteam_suite.py`). The rule is the safer default and is not changed for the MVP. Relaxing it (for example allowing local reads while still gating writes, `R4` and open-world sinks) would need a new decision, a change in `policy/engine.py`, and a passing red-team suite.
+- **The scripted host gives its first request a 30 s start-up allowance.** Ordinary requests keep the 5 s limit. The first request waits for a freshly spawned server to import its stack, which exceeded 5 s under load and made `tests/unit/test_paperwork_servers.py` fail intermittently. Under six parallel runs the old harness failed 7 to 9 tests per run; with the change all runs passed.
+
+## Cached integrity checks (post-MVP)
+
+**Status:** accepted by the user. **Owner:** Dev C records; the change is in the Dev B ledger and the Dev A vault.
+
+**Problem, measured.** Per-call latency grew linearly with the number of calls already made (about 464 ms for calls 1 to 50, about 3280 ms for calls 251 to 300 on a quiet machine). A profile put about 44% of the time in the ledger re-verifying the whole signed chain on every transaction and about 31% in the vault re-scanning every entity and issued handle on every operation.
+
+**Decision.** Keep both checks, but stop repeating the full scan on every transaction.
+- **Ledger.** Each `LedgerStore` remembers the last verified entry (sequence number and hash). A transaction re-verifies that last entry completely (hash and signature), checks that the rows up to it are still contiguous, and verifies only the entries added since, linked to the remembered hash. A full verification of the whole chain still runs when the store is opened, in `cloak verify`, and at least every `FULL_VERIFY_SECONDS` (300 s) while the process runs.
+- **Vault.** The authenticated commit record is still read and compared on every operation. The full inventory scan is skipped while all of the following hold: the in-memory commit equals the one last fully verified; SQLite's `PRAGMA data_version`, read from a small monitor connection the session keeps open, is unchanged since then (it moves whenever any other connection commits, so an in-place edit by another process or connection is caught on the next operation); and less than `_FULL_VERIFY_SECONDS` (300 s) has passed. Our own writes re-record the counter after they commit. Opening, rotation, purge, recovery and export keep their full checks.
+
+**What this gives up.** Between full verifications, a process holding the ledger open will not notice an out-of-band edit to an *older* ledger row that leaves the newest entry and the row sequence unchanged, and a process holding the vault open will not notice a change that bypasses SQLite and so does not move `data_version` (a raw edit of the database file, or a commit landing between our own commit and our counter read). Such changes are still caught at the next full verification (at most 300 s later), on the next open, and by `cloak verify`. Ledger appends, deletions, truncation and edits to the newest entry, and any vault change made through another SQLite connection, are caught immediately. `tests/unit/test_integrity_cache.py` pins both the immediate cases and this window. The append-only SQLite triggers, the signed hash chain and the authenticated vault records are unchanged, so this window only matters to an attacker who can already write the database files while the daemon runs.
+
+**Not changed.** Recomputing the issued-handle root on every vault write is inherent to its sorted-order hash and stays O(issued handles). If latency still grows after this change, that term is the remaining cause and needs a data-structure decision of its own.
 
 ## Decisions requiring verification
 

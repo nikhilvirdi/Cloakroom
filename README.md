@@ -368,7 +368,7 @@ The gateway fails closed when a cloak stage raises an error or the tripwire cont
 - Images and scanned documents are withheld, not read.
 - Downstream servers are trusted to do what their code does. A compromised local machine is outside the threat model.
 - Servers run without OS-level confinement. `sandbox-exec` and `bubblewrap` confinement is a Production Baseline item and is deferred, not shipped.
-- Once a session has read untrusted content it is tainted, and even local reads then need approval. Whether that is the right default is an open question.
+- Once a session has read untrusted content it is tainted, and even local reads then need approval. This is a deliberate default, kept even though it costs approvals: a benign six-call workflow needed five in the red-team suite.
 - Only Windows has been verified.
 
 The full threat model is in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).

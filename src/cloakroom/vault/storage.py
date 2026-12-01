@@ -62,6 +62,10 @@ EXACT_CANONICAL_VERSION = 4
 _MAX_LEASE = (1 << 31) - 1
 _SQLITE_INT_MAX = (1 << 63) - 1
 _BUSY_TIMEOUT = 1.0
+# Between complete inventory scans an open session trusts its own last verification while the
+# commit is unchanged and no other connection has committed to the database since
+# (``PRAGMA data_version``). See docs/DECISIONS.md (cached integrity checks).
+_FULL_VERIFY_SECONDS = 300.0
 _MAINTENANCE_TIMEOUT = 30.0
 _ENROLLMENT = "default:enrollment"
 _EMPTY_ROOT = sha256(b"cloakroom.vault.inventory.v1\0").digest()
@@ -183,6 +187,15 @@ class _Commit:
     root: bytes
     serial: int = 0
     issued_root: bytes = _EMPTY_ISSUED
+
+
+@dataclass(frozen=True)
+class _Verified:
+    """The state of the last complete inventory verification of one open session."""
+
+    commit: _Commit
+    at: float  # monotonic time of that complete verification
+    version: int  # PRAGMA data_version of the monitor connection when it was recorded
 
 
 @dataclass(frozen=True, repr=False)
@@ -979,6 +992,8 @@ class VaultStorage:
         self._enrollment = enrollment
         self._keys: _Keys | None = keys
         self._commit = commit
+        self._verified: _Verified | None = None
+        self._monitor: sqlite3.Connection | None = None
         self._lock = Lock()
 
     @classmethod
@@ -1030,6 +1045,7 @@ class VaultStorage:
                 finally:
                     with vault._lock:
                         vault._keys = None
+                        vault._close_monitor()
                 return
             finally:
                 keychain.close()
@@ -1090,17 +1106,50 @@ class VaultStorage:
         finally:
             self._lock.release()
 
+    def _data_version(self) -> int:
+        """SQLite's counter of commits made by any connection other than the monitor itself."""
+        try:
+            if self._monitor is None:
+                self._monitor = sqlite3.connect(
+                    self._path.as_uri() + "?mode=rw",
+                    uri=True,
+                    timeout=_BUSY_TIMEOUT,
+                    isolation_level=None,
+                    check_same_thread=False,  # every use is under the session lock
+                )
+                self._monitor.execute("PRAGMA trusted_schema = OFF")
+            return int(self._monitor.execute("PRAGMA data_version").fetchone()[0])
+        except (sqlite3.Error, OSError, ValueError):
+            raise VaultError() from None
+
+    def _close_monitor(self) -> None:
+        monitor, self._monitor = self._monitor, None
+        self._verified = None
+        if monitor is not None:
+            monitor.close()
+
     @contextmanager
     def _current(self, keys: _Keys, *, write: bool = False) -> Iterator[sqlite3.Connection]:
+        # Read before the transaction: a commit that lands after this read is seen as a change.
+        version = self._data_version()
         with _transaction(self._path, write=write) as connection:
             if _read_commit(connection, keys, self._enrollment) != self._commit:
                 raise VaultError() from None
-            _check_inventory(
-                connection,
-                self._enrollment,
-                self._commit,
-                deadline=monotonic() + _KEYCHAIN_TIMEOUT,
-            )
+            known = self._verified
+            if not (
+                known is not None
+                and known.commit == self._commit
+                and known.version == version
+                and monotonic() - known.at < _FULL_VERIFY_SECONDS
+            ):
+                self._verified = None
+                _check_inventory(
+                    connection,
+                    self._enrollment,
+                    self._commit,
+                    deadline=monotonic() + _KEYCHAIN_TIMEOUT,
+                )
+                self._verified = _Verified(self._commit, monotonic(), version)
             yield connection
 
     def _find(
@@ -1566,8 +1615,12 @@ class VaultStorage:
             _write_commit(connection, keys, state, commit)
             if _read_commit(connection, keys, active) != commit:
                 raise VaultError() from None
+            # The state before this write was verified above and the new root was extended and
+            # recomputed from it, so this write leaves the session verified at the same age.
+            verified_at = self._verified.at if self._verified is not None else monotonic()
         _set_enrollment(self._keychain, active, deadline)
         self._enrollment, self._commit, self._keys = active, commit, keys
+        self._verified = _Verified(commit, verified_at, self._data_version())
 
     def rotate(self) -> None:
         """Rekey retained values and retire every old placeholder."""

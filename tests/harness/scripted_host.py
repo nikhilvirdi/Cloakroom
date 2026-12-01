@@ -23,6 +23,11 @@ from uuid import uuid4
 
 from cloakroom.ports.types import RequestId
 
+# A request gets 5 s. The first one (initialize) also waits for a freshly spawned server to
+# import its stack, which can exceed 5 s on a loaded machine, so it gets a start-up allowance.
+REQUEST_TIMEOUT = 5.0
+STARTUP_TIMEOUT = 30.0
+
 
 class ScriptedHost:
     """Async stdio MCP client for deterministic test scenarios."""
@@ -73,7 +78,11 @@ class ScriptedHost:
         return f"{self.session_id}-{self._req_counter}"
 
     async def _send_request(
-        self, method: str, params: dict[str, Any] | None = None, req_id: RequestId | None = None
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        req_id: RequestId | None = None,
+        timeout: float = REQUEST_TIMEOUT,
     ) -> dict[str, Any]:
         """Send JSON-RPC request and await response.
 
@@ -106,7 +115,7 @@ class ScriptedHost:
             request_bytes = (json.dumps(request, allow_nan=False) + "\n").encode("utf-8")
             self.process.stdin.write(request_bytes)
             await asyncio.wait_for(self.process.stdin.drain(), timeout=5.0)
-            response_line = await asyncio.wait_for(self.process.stdout.readline(), timeout=5.0)
+            response_line = await asyncio.wait_for(self.process.stdout.readline(), timeout=timeout)
         except TimeoutError:
             raise RuntimeError("Server response timeout") from None
 
@@ -152,7 +161,7 @@ class ScriptedHost:
             "clientInfo": client_info,
         }
 
-        response = await self._send_request("initialize", params)
+        response = await self._send_request("initialize", params, timeout=STARTUP_TIMEOUT)
 
         if "error" in response:
             raise RuntimeError("Initialize failed")
