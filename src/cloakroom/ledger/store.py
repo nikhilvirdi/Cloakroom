@@ -533,6 +533,17 @@ class LedgerStore:
                 conn, row, status, {"cloaked_result_json": result.as_json()}, same_status=True
             )
 
+    @staticmethod
+    def _request_id(conn: sqlite3.Connection, entry_id: str) -> str:
+        """Resolve a request id or any of its transition row ids to the request id."""
+        found = conn.execute(
+            "SELECT COALESCE(request_entry_id, entry_id) FROM wal_entries WHERE entry_id = ?",
+            (entry_id,),
+        ).fetchone()
+        if found is None:
+            raise LedgerError() from None
+        return str(found[0])
+
     def record_compensation(
         self,
         entry_id: str,
@@ -541,7 +552,7 @@ class LedgerStore:
         ],
     ) -> WalEntry:
         with self._write() as conn:
-            row = self._latest(conn, entry_id)
+            row = self._latest(conn, self._request_id(conn, entry_id))
             _Execution.read(row)
             if (
                 row["status"] != WalStatus.COMMITTED
@@ -585,6 +596,19 @@ class LedgerStore:
             if row is None:
                 return None
             return self._row_to_entry(row)
+
+    def committed_r2_entries(self, tx_id: str) -> list[WalEntry]:
+        """Latest committed, snapshot-backed R2 row of every request in a transaction."""
+        if type(tx_id) is not str or not tx_id:
+            raise LedgerError() from None
+        with self._read() as conn:
+            rows = conn.execute(
+                f"SELECT e.* FROM wal_entries e WHERE e.tx_id = ? AND e.status = 'COMMITTED' "
+                f"AND e.reversibility_class = 'R2' AND e.pre_snapshot_ref IS NOT NULL "
+                f"AND {_LATEST} ORDER BY e.seq_no",
+                (tx_id,),
+            ).fetchall()
+            return [self._row_to_entry(row) for row in rows]
 
     def check_post_commit_duplicate(self, semantic_dedup_key: str) -> WalEntry | None:
         """Check for post-commit duplicate by semantic dedup key.

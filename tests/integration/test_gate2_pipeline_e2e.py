@@ -464,7 +464,7 @@ async def test_downstream_failure_is_recorded_failed_and_never_compensated(profi
         assert result["isError"] is True and not (r.workspace / "a").exists()
         assert list(r.statuses().values()) == ["FAILED"]
         undone = await r.call("tx_undo")
-        assert undone["structuredContent"]["status"] == "COMPENSATED"
+        assert undone["structuredContent"]["status"] == "NOTHING_TO_UNDO"
         assert list(r.statuses().values()) == ["FAILED"], "a failed call has nothing to undo"
 
 
@@ -480,3 +480,37 @@ async def test_unknown_tools_resources_and_ids_fail_closed(profile: Path) -> Non
         status = await r.call("inspect_status", {"id": "never-issued"})
         assert status["structuredContent"]["status"] == "UNKNOWN"
         assert r.counter.calls == []
+
+
+# -- undo history lives in the ledger ----------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_undo_works_after_a_daemon_restart_and_stays_inside_its_session(
+    profile: Path,
+) -> None:
+    async with rig(profile, with_host=False) as r:
+        pipeline = r.composed.pipeline
+        ctx = RequestContext("session-a", "w-1", "gate2")
+        target = r.workspace / "note.txt"
+        target.write_text("original\n", encoding="utf-8")
+        tx = (await pipeline.call_tool(ctx, "tx_begin", CanonicalPayload({})))["structuredContent"][
+            "tx_id"
+        ]
+        write = CanonicalPayload({"filename": "note.txt", "content": "changed\n"})
+        await pipeline.call_tool(ctx, "documents.write_note", write)
+        assert target.read_text(encoding="utf-8") == "changed\n"
+
+        pipeline._sessions.clear()  # a restarted daemon has no in-memory history at all
+        undo = CanonicalPayload({"tx_id": tx})
+        stranger = RequestContext("session-b", "u-0", "gate2")
+        refused = await pipeline.call_tool(stranger, "tx_undo", undo)
+        assert refused["structuredContent"]["status"] == "NOTHING_TO_UNDO"
+        assert target.read_text(encoding="utf-8") == "changed\n", "another session undid nothing"
+
+        undone = await pipeline.call_tool(
+            RequestContext("session-a", "u-1", "gate2"), "tx_undo", undo
+        )
+        assert undone["structuredContent"]["status"] == "COMPENSATED"
+        assert target.read_text(encoding="utf-8") == "original\n"
+        assert list(r.statuses().values()) == ["COMPENSATED"]

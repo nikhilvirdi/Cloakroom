@@ -143,7 +143,18 @@ class LedgerPort(Protocol):
             WalStatus.COMPENSATED, WalStatus.COMPENSATION_CONFLICT, WalStatus.COMPENSATION_FAILED
         ],
     ) -> WalEntry:
-        """Append the verified result of a compensation attempt on a committed entry."""
+        """Append the verified result of a compensation attempt on a committed entry.
+
+        ``entry_id`` may be the request id or the id of any of its ledger rows.
+        """
+        ...
+
+    def committed_r2_entries(self, tx_id: str) -> list[WalEntry]:
+        """Return the latest committed, snapshot-backed R2 row per request in a transaction.
+
+        Rows are ordered by sequence number and carry the session that issued them, so a
+        caller decides whose transactions it may undo. Compensated rows are excluded.
+        """
         ...
 
     def check_inflight_retry(self, session_id: str, jsonrpc_req_id: RequestId) -> WalEntry | None:

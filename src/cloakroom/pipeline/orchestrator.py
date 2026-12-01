@@ -172,8 +172,6 @@ class _Pending:
 class _SessionState:
     taint: TaintTracker = field(default_factory=TaintTracker)
     tx_id: str = field(default_factory=lambda: uuid4().hex)
-    committed: dict[str, list[WalEntry]] = field(default_factory=dict)
-    request_ids: dict[str, str] = field(default_factory=dict)  # WAL row id -> request entry id
     notices: list[str] = field(default_factory=list)
     diffs: dict[str, str] = field(default_factory=dict)
     pending: dict[str, _Pending] = field(default_factory=dict)
@@ -591,13 +589,8 @@ class Pipeline:
                 raise _blocked(
                     ErrorCode.UNCERTAIN_OUTCOME, "Post-state could not be verified."
                 ) from None
-            committed = self._ledger.record_outcome(
-                DispatchOutcome(entry_id, WalStatus.COMMITTED, post)
-            )
+            self._ledger.record_outcome(DispatchOutcome(entry_id, WalStatus.COMMITTED, post))
             state.status[entry_id] = "COMMITTED"
-            if target is not None:
-                state.committed.setdefault(request.tx_id, []).append(committed)
-                state.request_ids[committed.entry_id] = entry_id
         return self._publish(ctx, state, entry_id, binding, raw)
 
     # -- stage 9: escape, cloak, taint ------------------------------------------------------------
@@ -684,15 +677,21 @@ class Pipeline:
         return state.status.get(identifier, "UNKNOWN")
 
     def _undo(self, ctx: RequestContext, state: _SessionState, tx_id: str) -> dict[str, Any]:
-        entries = list(state.committed.get(tx_id, []))
+        # History comes from the signed ledger, so it survives a daemon restart. A host may
+        # only undo what its own session did; the Control Room gets the unrestricted path.
+        entries = [
+            entry
+            for entry in self._ledger.committed_r2_entries(tx_id)
+            if entry.session_id == ctx.session_id
+        ]
+        if not entries:
+            return _text_result(
+                f"Nothing to undo in transaction {tx_id}.", status="NOTHING_TO_UNDO"
+            )
         report = self._snapshots.verify_and_restore_lifo(entries)
         if report.status == "COMPENSATED":
             for row_id in report.restored_entry_ids:
-                request_entry_id = state.request_ids[row_id]  # the ledger keys on the request id
-                self._ledger.record_compensation(request_entry_id, WalStatus.COMPENSATED)
-                state.status[request_entry_id] = "COMPENSATED"
-            restored = set(report.restored_entry_ids)
-            state.committed[tx_id] = [e for e in entries if e.entry_id not in restored]
+                self._ledger.record_compensation(row_id, WalStatus.COMPENSATED)
             if report.synthetic_notice and report.restored_entry_ids:
                 state.notices.append(report.synthetic_notice)
             return _text_result(
