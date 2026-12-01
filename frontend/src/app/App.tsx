@@ -1,6 +1,11 @@
 import { RouterProvider } from 'react-router';
+import { TooltipProvider } from '@/components/ui/tooltip';
 import { router } from './router';
 
 export function App() {
-  return <RouterProvider router={router} />;
+  return (
+    <TooltipProvider delayDuration={180}>
+      <RouterProvider router={router} />
+    </TooltipProvider>
+  );
 }

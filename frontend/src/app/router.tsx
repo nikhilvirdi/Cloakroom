@@ -1,24 +1,25 @@
-import { createBrowserRouter, Navigate } from 'react-router';
-import { CONTROL_ROOM_ROUTES } from '@/config/navigation';
-import { ControlRoomLayout } from '@/layouts/ControlRoomLayout';
-import { NotFoundView, RoutePlaceholder } from '@/layouts/RoutePlaceholder';
+import { createBrowserRouter } from 'react-router';
+import { AppShell } from '@/components/layout/AppShell';
+import { NAV_ROUTES } from '@/config/navigation';
+import { OverviewPage } from '@/features/overview/OverviewPage';
+import { ModulePlaceholderPage, NotFoundPage } from '@/pages/ModulePlaceholderPage';
 
 export const router = createBrowserRouter([
   {
     path: '/',
-    element: <ControlRoomLayout />,
+    element: <AppShell />,
     children: [
       {
         index: true,
-        element: <Navigate to="/live" replace />,
+        element: <OverviewPage />,
       },
-      ...CONTROL_ROOM_ROUTES.map((route) => ({
+      ...NAV_ROUTES.filter((route) => !route.implemented).map((route) => ({
         path: route.path.slice(1),
-        element: <RoutePlaceholder route={route} />,
+        element: <ModulePlaceholderPage route={route} />,
       })),
       {
         path: '*',
-        element: <NotFoundView />,
+        element: <NotFoundPage />,
       },
     ],
   },

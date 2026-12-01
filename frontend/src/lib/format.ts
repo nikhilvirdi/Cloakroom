@@ -6,12 +6,11 @@ const UTC_TIME_FORMATTER = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'UTC',
 });
 
-const UTC_DATE_TIME_FORMATTER = new Intl.DateTimeFormat('en-GB', {
+const UTC_SHORT_FORMATTER = new Intl.DateTimeFormat('en-GB', {
   month: 'short',
   day: '2-digit',
   hour: '2-digit',
   minute: '2-digit',
-  second: '2-digit',
   hour12: false,
   timeZone: 'UTC',
 });
@@ -24,12 +23,19 @@ export function formatUtcTime(isoTimestamp: string): string {
   return `${UTC_TIME_FORMATTER.format(parsed)} UTC`;
 }
 
-export function formatUtcDateTime(isoTimestamp: string): string {
+export function formatUtcShort(isoTimestamp: string): string {
   const parsed = new Date(isoTimestamp);
   if (Number.isNaN(parsed.getTime())) {
-    return 'invalid timestamp';
+    return 'invalid time';
   }
-  return `${UTC_DATE_TIME_FORMATTER.format(parsed)} UTC`;
+  return `${UTC_SHORT_FORMATTER.format(parsed)} UTC`;
+}
+
+export function truncateIdentifier(value: string, head = 10, tail = 4): string {
+  if (value.length <= head + tail + 3) {
+    return value;
+  }
+  return `${value.slice(0, head)}...${value.slice(-tail)}`;
 }
 
 export function truncateHash(hash: string, head = 8, tail = 6): string {
@@ -43,7 +49,14 @@ export function formatCount(value: number): string {
   return new Intl.NumberFormat('en-US').format(value);
 }
 
-export function formatDurationSeconds(totalSeconds: number): string {
+export function formatDurationMs(durationMs: number): string {
+  if (durationMs < 1_000) {
+    return `${Math.round(durationMs)} ms`;
+  }
+  return `${(durationMs / 1_000).toFixed(2)} s`;
+}
+
+export function formatCountdownSeconds(totalSeconds: number): string {
   const clamped = Math.max(0, Math.floor(totalSeconds));
   const hours = Math.floor(clamped / 3600);
   const minutes = Math.floor((clamped % 3600) / 60);
@@ -56,12 +69,4 @@ export function formatDurationSeconds(totalSeconds: number): string {
     return `${minutes}m ${String(seconds).padStart(2, '0')}s`;
   }
   return `${seconds}s`;
-}
-
-export function formatPercent(numerator: number, denominator: number): string {
-  if (denominator <= 0) {
-    return '0%';
-  }
-  const ratio = Math.round((numerator / denominator) * 100);
-  return `${Math.min(100, Math.max(0, ratio))}%`;
 }

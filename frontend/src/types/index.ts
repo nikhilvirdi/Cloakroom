@@ -1,1 +1,1 @@
-export * from './cloakroom';
+export * from './controlRoom';

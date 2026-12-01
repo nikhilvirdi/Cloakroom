@@ -10,7 +10,7 @@ export interface CodeBlockProps {
 }
 
 /**
- * Renders untrusted text exclusively via React JSX text nodes (never HTML interpolation).
+ * Renders untrusted payloads exclusively as React JSX text nodes (never HTML interpolation).
  */
 export function CodeBlock({ content, label, copyable = false, className }: CodeBlockProps) {
   const [copied, setCopied] = useState(false);
@@ -31,27 +31,27 @@ export function CodeBlock({ content, label, copyable = false, className }: CodeB
   return (
     <div
       className={cn(
-        'overflow-hidden rounded-[var(--radius-md)] border border-border-subtle bg-code',
+        'overflow-hidden rounded-[var(--radius-md)] border border-border-default bg-code',
         className,
       )}
     >
       {label || copyable ? (
-        <div className="flex items-center justify-between border-b border-border-subtle px-3 py-1.5">
+        <div className="flex items-center justify-between border-b border-border-subtle px-2.5 py-1.5">
           <span className="font-mono text-[11px] text-text-muted">{label ?? 'payload'}</span>
           {copyable ? (
             <button
               type="button"
               onClick={handleCopy}
               className="inline-flex cursor-pointer items-center gap-1 font-mono text-[11px] text-text-muted transition-colors hover:text-text-primary"
-              aria-label={copied ? 'Copied' : 'Copy text'}
+              aria-label={copied ? 'Copied text' : 'Copy text'}
             >
-              {copied ? <Check className="h-3 w-3 text-verified" /> : <Copy className="h-3 w-3" />}
+              {copied ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
               <span>{copied ? 'Copied' : 'Copy'}</span>
             </button>
           ) : null}
         </div>
       ) : null}
-      <pre className="overflow-x-auto px-3 py-2.5 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-text-secondary">
+      <pre className="overflow-x-auto p-2.5 font-mono text-[12px] leading-relaxed break-words whitespace-pre-wrap text-text-secondary">
         <code>{content}</code>
       </pre>
     </div>

@@ -1,28 +1,32 @@
 # Cloakroom Project Progress
 
 **Current Branch:** `integration`  
-**Last Snapshot:** C-01 branch integration and verification in progress
+**Last Snapshot:** Gate 1 remediation and verification on `integration`
 **Baseline Commit:** `415e167` on `main`
 
 ---
 
 ## Summary
 
-**C-00 (Dev C) — Hexagonal Ports & Contract Lock:** COMPLETED & VERIFIED
+**C-00 — Hexagonal Ports & Contract Lock:** COMPLETED & VERIFIED
 
 The hexagonal port interfaces, v2.1 DTOs, zero-torch dependency lock, import-linter boundaries, and developer status files have been established on the `integration` branch.
 
-**Remaining Work:** Gate 1 prerequisites require completion and verification before Stage 2.
+**Remaining Work:** Complete a post-remediation full suite run on an environment that can launch the documents test server. Keep Stage 2 blocked until that run finishes.
 
 ## Gate 1 Integration Status
 
 **Status:** NOT VERIFIED
 
-A-01, B-01, and B-02 are merged locally on `integration`. A-02 remains incomplete. Its branch adds an internal planning file to Git history, and its envelope rotation, backup, purge, session handle, and hydration code has not passed independent verification. Keep the gate closed until A-02 is corrected and merged without adding planning material to the repository.
+The integrated vault, privacy pipeline, documents server, and signed ledger have concrete cross-port coverage. The Windows integration fixture uses uniquely named native Credential Manager entries and removes them after each test. The three Gate 1 scenarios pass, including approval-bound dispatch, rejection of tampering and unissued handles, and recovery after a dispatch crash. The ledger now retires dispatch authority when the one-time payload handoff is consumed.
 
-The merged ledger and documents tests pass. The ledger still lacks the typed reservation, approval-consumption, and dispatch authorization operations required by the shared port. Import-linter still reports the existing cloak and vault boundary violations. The Gate 1 cross-port test currently covers documents output, cloaking, and signed WAL storage only.
+Vault security regressions pass for enrollment recovery, key rotation, encrypted backup integrity, interrupted recovery, private storage, and hard-link rejection. Privacy regressions cover typed alias protection, concurrent vault changes, rejected publication without handle issuance, and continued unrelated publication at the supported inventory limit. The backup test now authenticates the reopened SQLite image and decrypts its stored row.
 
-The full regression suite passes with 555 tests and 4 platform-specific symlink skips. The post-format focused suite passes with 183 tests and 2 symlink skips. Ruff lint and formatting, strict mypy, lock validation, wheel and source distribution builds, and clean hash-locked wheel installation pass. Import-linter keeps ports purity and reports 2 broken architecture contracts.
+The most recent complete suite run, before updating a text-generation property, reported 573 passed, 1 failed, 4 platform-specific symbolic-link skips, and 89% branch-aware coverage. The failure came from generating malformed bare `DATA:` text in a property that expected every arbitrary string to be valid plain text. The property now restricts its inputs to text that does not contain a normalized data URI scheme. Thirteen focused regressions pass after that correction, and the focused ledger plus Gate 1 run passed 39 tests.
+
+Two post-correction full-suite attempts in the sandbox stalled while starting the documents server subprocess. The earlier complete Windows run used elevation, and native hard-link and DACL checks passed. The automatic approval reviewer rejected the WSL symbolic-link check because its usage limit was reached. No Linux run occurred. Four symbolic-link checks were skipped on Windows.
+
+Ruff lint, formatting, strict mypy across source and tests, all three import-linter contracts, dependency-lock validation, wheel and source distribution builds, hash-locked runtime installation, package checks, and CLI smoke checks pass. No shared port contracts changed.
 
 ---
 
@@ -207,19 +211,10 @@ All four Stage 0 Pre-Flight alignment decisions have been documented in `docs/ve
 
 ## Next Steps
 
-### Stage 1: Core Foundations (Parallel Development)
-
-**Dev A** may now branch from `integration` for:
-- **A-01:** Privacy Pipeline Freeze (cloak hardening with literal-token escaping)
-- **A-02:** Vault v2.1 Envelope Encryption (session-bound handles, Hydrator)
-
-**Dev B** may now branch from `integration` for:
-- **B-01:** Append-Only WAL Ledger (signing, dedup, crash recovery)
-- **B-02:** Documents Server & Scripted Host (test harness foundation)
-
-**Dev C** will sequentially merge A-01, A-02, B-01, B-02 into `integration` and execute Gate 1 integration tests (C-01).
+Keep later-stage work blocked until the post-remediation full suite completes. Then run the symbolic-link checks on Linux and record the results here.
 
 ---
 
-**Current Integration Branch Head:** [To be recorded after C-00 merge]  
-**Last Updated:** [Date of C-00 completion]
+**Current Integration Branch Head:** `2266923` (local changes uncommitted)
+
+**Last Updated:** 2026-12-01

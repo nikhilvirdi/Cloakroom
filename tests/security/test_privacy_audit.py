@@ -30,6 +30,7 @@ from cloakroom.configuration.models import (
     MAX_CUSTOM_DETECTORS,
     Detectors,
     Entity,
+    GazetteerAlias,
     PrivacyPolicy,
     Tiers,
 )
@@ -43,6 +44,8 @@ from cloakroom.contracts import (
     Withheld,
 )
 from cloakroom.errors import PrivacyPipelineError, VaultError
+from cloakroom.ports.types import HandleMetadata, VaultRevision
+from cloakroom.ports.vault import VaultAllocationPlan
 from cloakroom.vault import _keychain, storage
 from cloakroom.vault.engine import VaultEngine
 from cloakroom.vault.storage import VaultStorage
@@ -268,6 +271,29 @@ def test_same_generation_mint_racing_final_check_withholds(vault: VaultEngine) -
         finally:
             minted.set()
         assert isinstance(future.result(timeout=5), Withheld)
+
+
+def test_concurrent_allocation_stales_publication_before_session_issuance(
+    vault: VaultEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = CloakEngine(privacy_policy=PrivacyPolicy(), pseudonymiser=vault)
+    materialize = vault.materialize
+
+    def race_materialization(
+        plan: VaultAllocationPlan, issued: tuple[HandleMetadata, ...]
+    ) -> VaultRevision:
+        vault.mint_or_reuse("ORG", "Concurrent Research")
+        return materialize(plan, issued)
+
+    monkeypatch.setattr(vault, "materialize", race_materialization)
+    result = engine.publish(
+        {"recipient": "reader@example.test"},
+        session_id="current-session",
+        origin_entry_id="source",
+    )
+    assert isinstance(result, Withheld)
+    assert vault._storage.list_entries() == (("ORG", 1),)
+    assert vault._storage._session_metadata("current-session", [("EMAIL", 1)]) == (None,)
 
 
 def test_policy_fingerprint_includes_rules_and_atomic_gazetteer_revision(
@@ -501,6 +527,37 @@ def test_field_policies_cannot_downgrade_detected_or_known_identifiers(vault: Va
     assert isinstance(restored, Restored)
     assert restored.contains_identifier_tier
     assert json.loads(restored.restored_arguments)["recipient"] == "case@example.test"
+
+
+@pytest.mark.parametrize("preexisting", [True, False])
+@pytest.mark.parametrize("separate_gazetteer", [True, False])
+def test_typed_aliases_keep_identifier_protection(
+    vault: VaultEngine, preexisting: bool, separate_gazetteer: bool
+) -> None:
+    canonical, alias = "Private Reference", "Local Variant"
+    vault = VaultEngine(
+        vault._storage,
+        aliases=[GazetteerAlias(entity="SECRET", canonical=canonical, variants=[alias])],
+    )
+    if preexisting:
+        vault.mint_or_reuse("SECRET", canonical)
+    gaze = Gazetteer() if separate_gazetteer else None
+    if gaze is not None:
+        gaze.build([(alias, "ORG")])
+    policy = PrivacyPolicy(
+        field_policy={"srv": {"private": "SECRET"}},
+        detectors=Detectors(custom=[DetectorConfig(name="org", entity="ORG", pattern=alias)]),
+    )
+    engine = CloakEngine(privacy_policy=policy, pseudonymiser=vault, gazetteer=gaze)
+    published = engine.publish({"private": canonical, "name": alias}, server_id="srv")
+    assert isinstance(published, CheckedJson)
+    for field, token in json.loads(published.as_json()).items():
+        assert re.fullmatch(r"\[SECRET_[0-9]+\]", token)
+        restored = vault.restore({"value": token})
+        assert isinstance(restored, Restored) and restored.contains_identifier_tier
+        assert json.loads(restored.restored_arguments)["value"] == (
+            canonical if field == "private" else alias
+        )
 
 
 def test_large_historical_values_do_not_block_unrelated_responses(

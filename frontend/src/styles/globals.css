@@ -1,12 +1,15 @@
 @import 'tailwindcss';
 @import './tokens.css';
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme inline {
-  --color-canvas: var(--bg-canvas);
-  --color-panel: var(--bg-panel);
+  --color-app: var(--bg-app);
+  --color-sidebar: var(--bg-sidebar);
   --color-surface: var(--bg-surface);
-  --color-surface-hover: var(--bg-surface-hover);
-  --color-surface-active: var(--bg-surface-active);
+  --color-surface-elevated: var(--bg-surface-elevated);
+  --color-hover: var(--bg-hover);
+  --color-active: var(--bg-active);
   --color-code: var(--bg-code);
 
   --color-border-subtle: var(--border-subtle);
@@ -18,14 +21,15 @@
   --color-text-muted: var(--text-muted);
   --color-text-subtle: var(--text-subtle);
 
-  --color-accent: var(--accent-primary);
-  --color-accent-hover: var(--accent-primary-hover);
-  --color-accent-fg: var(--accent-primary-fg);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-fg: var(--accent-fg);
 
-  --color-verified: var(--status-verified);
-  --color-caution: var(--status-caution);
+  --color-success: var(--status-success);
+  --color-pending: var(--status-pending);
   --color-danger: var(--status-danger);
-  --color-cloaked: var(--status-cloaked);
+  --color-uncertain: var(--status-uncertain);
+  --color-restored: var(--status-restored);
 
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
@@ -43,9 +47,11 @@
   }
 
   html {
-    background-color: var(--bg-canvas);
+    background-color: var(--bg-app);
     color: var(--text-primary);
     font-family: var(--font-sans);
+    font-size: 13.5px;
+    line-height: 1.45;
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
@@ -54,9 +60,8 @@
 
   body {
     margin: 0;
-    background-color: var(--bg-canvas);
+    background-color: var(--bg-app);
     color: var(--text-primary);
-    line-height: 1.5;
   }
 
   code,
@@ -67,21 +72,32 @@
   }
 
   ::selection {
-    background-color: rgba(244, 244, 245, 0.18);
+    background-color: var(--accent-soft);
     color: var(--text-primary);
   }
 
   :focus-visible {
-    outline: 1px solid var(--border-focus);
+    outline: 1.5px solid var(--border-focus);
     outline-offset: 2px;
   }
 
   * {
     scrollbar-width: thin;
-    scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+    scrollbar-color: var(--border-strong) transparent;
   }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

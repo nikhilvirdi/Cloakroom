@@ -7,10 +7,13 @@ import json
 import sqlite3
 import subprocess
 import sys
+from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from importlib import import_module
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -57,7 +60,21 @@ from cloakroom.vault.storage import VaultStorage
 
 
 @pytest.fixture
-def profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    monkeypatch.setattr(storage, "_profile_directory", lambda: tmp_path / "vault")
+    if sys.platform == "win32":
+        prefix = f"cloakroom.test.{uuid4().hex}."
+        monkeypatch.setattr(_keychain, "_SERVICE", prefix + "vault")
+        monkeypatch.setattr(signing, "_LEDGER_KEYCHAIN_SERVICE", prefix + "ledger")
+        monkeypatch.setattr(signing, "_SIGNING_KEY", None)
+        credentials = import_module("win32cred")
+        try:
+            yield tmp_path
+        finally:
+            for record in credentials.CredEnumerate(prefix + "*", 0):
+                credentials.CredDelete(record["TargetName"], record["Type"], 0)
+        return
+
     keys: dict[str, str] = {}
 
     class Keychain:
@@ -71,11 +88,10 @@ def profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             del keys[username]
 
     monkeypatch.setattr(_keychain, "_native_backend", Keychain)
-    monkeypatch.setattr(storage, "_profile_directory", lambda: tmp_path / "vault")
     monkeypatch.setattr(
         signing, "_SIGNING_KEY", Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
     )
-    return tmp_path
+    yield tmp_path
 
 
 def request(
@@ -231,6 +247,8 @@ async def test_documents_publication_approval_and_exact_dispatch(profile: Path) 
                     CanonicalPayload({"filename": "unexpected.txt"})
                 )
             wire = authorization.arguments_for_handoff(hydrated)
+            with pytest.raises(LedgerError):
+                dispatch_hydrator.hydrate_verified(authorization)
             with pytest.raises(DispatcherError):
                 authorization.arguments_for_handoff(hydrated)
             with pytest.raises(LedgerError):
@@ -239,13 +257,19 @@ async def test_documents_publication_approval_and_exact_dispatch(profile: Path) 
                 ledger.authorize_dispatch(DispatchRequest(challenge.call))
 
             assert host.process is not None and host.process.stdin and host.process.stdout
+            dispatched = authorization.request.call.request
             host.process.stdin.write(
-                b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":'
-                b'{"name":"write_note","arguments":' + wire + b"}}\n"
+                b'{"jsonrpc":"2.0","id":'
+                + json.dumps(dispatched.request_id).encode()
+                + b',"method":"tools/call","params":{"name":'
+                + json.dumps(dispatched.tool_name).encode()
+                + b',"arguments":'
+                + wire
+                + b"}}\n"
             )
             await asyncio.wait_for(host.process.stdin.drain(), timeout=5)
             response = json.loads(await asyncio.wait_for(host.process.stdout.readline(), timeout=5))
-            assert response["id"] == 1
+            assert response["id"] == write.request_id
             host.assert_success(response["result"])
             assert (workspace / "new.txt").read_text(encoding="utf-8") == f"Copied {private}"
 
@@ -256,6 +280,8 @@ async def test_documents_publication_approval_and_exact_dispatch(profile: Path) 
             assert duplicate.status is ReservationStatus.DUPLICATE
             assert duplicate.entry_id == outcome.entry_id
 
+    if sys.platform == "win32":
+        signing._SIGNING_KEY = None  # Reopen using the persisted credential.
     assert LedgerStore(db_path).verify_chain() == (True, None)
     with closing(sqlite3.connect(db_path)) as conn:
         events = conn.execute(
@@ -347,8 +373,11 @@ from cloakroom.ports import (
     CanonicalPayload, DispatchRequest, PolicyAction, PreparedCall, ReversibilityClass,
     SinkClass, ToolRequest,
 )
-path, entry_id, generation, revision, digest, pin = sys.argv[1:]
-signing._SIGNING_KEY = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+path, entry_id, generation, revision, digest, pin, service = sys.argv[1:]
+if sys.platform == "win32":
+    signing._LEDGER_KEYCHAIN_SERVICE = service
+else:
+    signing._SIGNING_KEY = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
 ledger = LedgerStore(Path(path))
 args = CanonicalPayload(b'{"ratio":1.2345678901234567890123456789,"scale":-0.00e+2}')
 request = ToolRequest(
@@ -370,6 +399,7 @@ os._exit(23)
             str(challenge.call.vault_revision[1]),
             challenge.call.hydrated_payload_hash,
             binding.pin_sha256,
+            signing._LEDGER_KEYCHAIN_SERVICE,
         ],
         capture_output=True,
         check=False,

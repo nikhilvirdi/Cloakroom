@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from typing import Any
 
 import pytest
@@ -15,6 +17,16 @@ from cloakroom.cloak.escaping import (
     neutralize_untrusted_markdown,
 )
 from cloakroom.errors import PrivacyPipelineError
+
+_DATA_URI_SCHEME = re.compile(r"(?<![a-z0-9+.-])data:", re.IGNORECASE)
+
+
+def _is_plain_text(value: str) -> bool:
+    normalized = unicodedata.normalize("NFKC", value).translate(str.maketrans("", "", "\t\r\n"))
+    return _DATA_URI_SCHEME.search(normalized) is None
+
+
+_PLAIN_TEXT = st.text(max_size=20).filter(_is_plain_text)
 
 
 # Strategy for generating handle-shaped tokens
@@ -184,11 +196,7 @@ class TestMultimodalContentPolicy:
         with pytest.raises(PrivacyPipelineError):
             content_filter.filter(binary_data)
 
-    @given(
-        st.lists(
-            st.dictionaries(st.text(max_size=10), st.text(max_size=20)), min_size=1, max_size=5
-        )
-    )
+    @given(st.lists(st.dictionaries(_PLAIN_TEXT, _PLAIN_TEXT, max_size=10), min_size=1, max_size=5))
     def test_withhold_non_text_allows_text_structures(
         self, text_dicts: list[dict[str, str]]
     ) -> None:
@@ -214,32 +222,6 @@ class TestMultimodalContentPolicy:
         # Verify the withheld notice is present
         payload_str = str(result.payload)
         assert WITHHELD_BLOCK_TEXT in payload_str or result.payload != [image_block]
-
-
-class TestPlanCommitAtomicity:
-    """Property tests for zero vault mutation on withhold."""
-
-    # Note: These tests would need integration with actual vault mock
-    # Placeholder structure for now - full atomicity deferred to A-02
-
-    def test_withhold_does_not_mutate_vault_state(self) -> None:
-        """When cloaking fails, no vault entries should be created."""
-        # This requires vault integration testing
-        # Full transactional atomicity implemented in A-02
-        # Will be implemented with actual vault fake/mock
-        pass
-
-    def test_plan_phase_has_no_side_effects(self) -> None:
-        """Planning phase must not write to vault."""
-        # This requires vault integration testing
-        # Full plan/commit refactor in A-02
-        pass
-
-    def test_commit_phase_atomic(self) -> None:
-        """Commit phase must be all-or-nothing."""
-        # This requires vault integration testing
-        # Full transactional support in A-02
-        pass
 
 
 class TestEscapeUntrustedTextIntegration:
@@ -301,11 +283,6 @@ class TestEscapeUntrustedTextIntegration:
         # No handles
         safe = "This is normal text without handles"
         assert engine.escape_untrusted_text(safe) == safe
-
-    def test_commit_phase_atomic(self) -> None:
-        """Commit phase must be all-or-nothing."""
-        # This requires vault integration testing
-        pass
 
 
 class TestNFKCNormalization:

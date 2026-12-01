@@ -12,6 +12,9 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 
+from cloakroom.cloak import CloakEngine
+from cloakroom.configuration.models import PrivacyPolicy
+from cloakroom.contracts import CheckedJson, TripwireOutcome, Withheld
 from cloakroom.errors import UnknownHandleError, VaultError
 from cloakroom.ports import Confidentiality, HandleMetadata, Integrity, SinkClass, VaultPort
 from cloakroom.vault import _envelope, _keychain, storage
@@ -79,9 +82,10 @@ def test_exact_atomic_issuance_rejects_foreign_and_stale_plans(
         engine = VaultEngine(storage_adapter)
         vault: VaultPort = engine
         other: VaultPort = VaultEngine(storage_adapter)
+        before = engine.current_state(), keychain.entries.copy()
         plan = vault.preview_mints("session-a", max_entries=20, max_bytes=10_000)
         token = plan.mint_or_reuse("EMAIL", "reader@example.test")
-        before = engine.current_state(), keychain.entries.copy()
+        assert (engine.current_state(), keychain.entries) == before
         with pytest.raises(UnknownHandleError):
             vault.validate_session_handles("session-a", [token])
         with pytest.raises(VaultError):
@@ -147,6 +151,40 @@ def test_rewrap_changes_master_and_revision_without_rewriting_rows(
         assert VaultEngine(reopened).validate_session_handles("session", [token])
 
 
+@pytest.mark.parametrize("phase", ["before_commit", "after_commit"])
+def test_master_rewrap_recovers_with_existing_rows_and_handles(
+    profile: tuple[Path, Keychain], monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    path, keychain = profile
+    with VaultStorage.initialize() as active:
+        vault = VaultEngine(active)
+        token = issue(vault, "session", "reader@example.test")
+        source = keychain.enrollment
+        state = vault.current_state()
+        with connection(path) as db:
+            rows = db.execute("SELECT * FROM entities").fetchall()
+
+        def interrupt(*args: object, **kwargs: object) -> None:
+            raise VaultError()
+
+        with monkeypatch.context() as patch:
+            if phase == "before_commit":
+                patch.setattr(storage, "_write_commit", interrupt)
+            else:
+                patch.setattr(_keychain._Keychain, "delete", interrupt)
+            with pytest.raises(VaultError):
+                vault.rotate_keys()
+        assert keychain.enrollment.pending_commit is not None
+    with VaultStorage.recover() as recovered:
+        engine = VaultEngine(recovered)
+        assert engine.current_state() == (state[0], state[1] + 1)
+        assert engine.validate_session_handles("session", [token]) == [metadata(token, "session")]
+        assert source.master_id + ":master" not in keychain.entries
+        assert keychain.enrollment.key_id == source.key_id
+        with connection(path) as db:
+            assert db.execute("SELECT * FROM entities").fetchall() == rows
+
+
 def test_backup_is_authenticated_and_contains_a_consistent_recovery_image(
     profile: tuple[Path, Keychain],
 ) -> None:
@@ -188,16 +226,99 @@ def test_backup_is_authenticated_and_contains_a_consistent_recovery_image(
         fields.append(clear[offset + 4 : offset + 4 + size])
         offset += size + 4
     enrollment, data_keys, image = fields
-    assert storage._Enrollment.model_validate_json(enrollment) == keychain.enrollment
+    recovered = storage._Enrollment.model_validate_json(enrollment)
+    assert recovered == keychain.enrollment
     assert len(data_keys) == 64 and data_keys[:32] != data_keys[32:]
     assert (
         bytes.fromhex(keychain.entries[keychain.enrollment.master_id + ":master"]) not in data_keys
     )
     with closing(sqlite3.connect(":memory:")) as db:
         db.deserialize(image)
+        wrapper = db.execute("SELECT wrapped_keys FROM vault_state").fetchone()[0]
+        keys = storage._key_material(data_keys, wrapper)
+        storage._check_inventory(db, recovered, storage._read_commit(db, keys, recovered))
+        row = storage._parse_row(db.execute(f"SELECT {storage._COLUMNS} FROM entities").fetchone())
+        assert storage._decrypt(keys, recovered, row)[1] == b'"reader@example.test"'
         saved = db.execute("SELECT session_id, entity_type, number FROM issued_handles").fetchone()
         assert token == "[EMAIL_1]" and saved == ("session", "EMAIL", 1)
     assert b"reader@example.test" not in image
+
+
+def test_rejected_publication_preserves_enrollment_mappings_and_issuance(
+    profile: tuple[Path, Keychain],
+) -> None:
+    path, keychain = profile
+    with VaultStorage.initialize() as active:
+        vault = VaultEngine(active)
+        engine = CloakEngine(privacy_policy=PrivacyPolicy(), pseudonymiser=vault)
+        before = vault.current_state(), dict(keychain.entries)
+        result = engine.publish(
+            {"to": "reader@example.test", "cc": "editor@example.test"},
+            tripwire=lambda _: TripwireOutcome.HIT,
+            session_id="review",
+            origin_entry_id="source",
+        )
+        assert isinstance(result, Withheld)
+        assert (vault.current_state(), keychain.entries) == before
+    with VaultStorage.open(), connection(path) as db:
+        for table in ("entities", "issued_handles"):
+            assert db.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
+
+
+def test_interrupted_publication_recovers_without_partial_session_issuance(
+    profile: tuple[Path, Keychain], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path, keychain = profile
+    with VaultStorage.initialize() as active:
+        engine = CloakEngine(privacy_policy=PrivacyPolicy(), pseudonymiser=VaultEngine(active))
+
+        def interrupt(*args: object) -> None:
+            raise VaultError()
+
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "_write_commit", interrupt)
+            result = engine.publish(
+                {"to": "reader@example.test", "cc": "editor@example.test"},
+                session_id="review",
+                origin_entry_id="source",
+            )
+        assert isinstance(result, Withheld)
+        assert keychain.enrollment.pending_commit is not None
+    with VaultStorage.recover() as recovered, connection(path) as db:
+        assert db.execute("SELECT COUNT(*) FROM entities").fetchone() == (0,)
+        assert db.execute("SELECT COUNT(*) FROM issued_handles").fetchone() == (0,)
+        assert issue(VaultEngine(recovered), "review", "editor@example.test") == "[EMAIL_3]"
+
+
+@pytest.mark.parametrize("limit", ["rows", "bytes"])
+def test_full_inventory_still_accepts_unrelated_publications(
+    profile: tuple[Path, Keychain], monkeypatch: pytest.MonkeyPatch, limit: str
+) -> None:
+    path, keychain = profile
+    value = "reader@example.test"
+    with VaultStorage.initialize() as active:
+        vault = VaultEngine(active)
+        engine = CloakEngine(privacy_policy=PrivacyPolicy(), pseudonymiser=vault)
+        vault.mint_or_reuse("EMAIL", value)
+        with connection(path) as db:
+            size = db.execute("SELECT length(ciphertext) - 24 FROM entities").fetchone()[0]
+        if limit == "rows":
+            monkeypatch.setattr(storage, "_MAX_ENTRIES", 2)
+        else:
+            monkeypatch.setattr(storage, "_MAX_INVENTORY_BYTES", 2 * size)
+        assert vault.mint_or_reuse("EMAIL", "editor@example.test") == "[EMAIL_2]"
+        before = vault.current_state(), keychain.entries.copy()
+        with pytest.raises(VaultError):
+            vault.mint_or_reuse("EMAIL", "writer@example.test")
+        assert isinstance(
+            engine.publish({"to": "writer@example.test"}, session_id="review", origin_entry_id="s"),
+            Withheld,
+        )
+        assert (vault.current_state(), keychain.entries) == before
+        assert isinstance(
+            engine.publish({"status": "ready"}, session_id="review", origin_entry_id="s"),
+            CheckedJson,
+        )
 
 
 def test_purge_erases_old_envelope_and_keeps_newer_handle_authority(

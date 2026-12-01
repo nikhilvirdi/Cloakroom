@@ -455,10 +455,15 @@ class LedgerStore:
         if not authorized:
             raise LedgerError() from None
         # The write context commits with synchronous=FULL before this handoff exists.
-        authorization = DispatchAuthorization(request, verify_authority=self.verify_dispatch)
+        authorization = DispatchAuthorization(request, verify_authority=self._consume_handoff)
         with self._handoff_lock:
             self._handoffs[call.entry_id] = authorization
         return authorization
+
+    def _consume_handoff(self, authorization: DispatchAuthorization) -> None:
+        self.verify_dispatch(authorization)
+        with self._handoff_lock:
+            del self._handoffs[authorization.request.call.entry_id]
 
     def verify_dispatch(self, authorization: DispatchAuthorization) -> None:
         if type(authorization) is not DispatchAuthorization:

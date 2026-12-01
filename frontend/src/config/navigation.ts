@@ -1,103 +1,74 @@
 import type { LucideIcon } from 'lucide-react';
-import { Activity, Gauge, KeyRound, ScrollText, ShieldCheck } from 'lucide-react';
+import { Activity, History, LayoutDashboard, Server, Settings, Shield } from 'lucide-react';
 
-export interface RouteDefinition {
-  readonly id: 'live' | 'approvals' | 'vault' | 'catalog' | 'audit';
+export interface NavRouteItem {
+  readonly id: 'overview' | 'activity' | 'transactions' | 'security' | 'servers' | 'settings';
   readonly path: string;
   readonly label: string;
-  readonly shortLabel: string;
-  readonly title: string;
-  readonly description: string;
-  readonly moduleBoundary: string;
-  readonly plannedCapabilities: readonly string[];
   readonly icon: LucideIcon;
+  readonly description: string;
+  readonly implemented: boolean;
 }
 
-export const CONTROL_ROOM_ROUTES: readonly RouteDefinition[] = [
+export const APP_VERSION = 'v0.2.0-proto';
+
+export const NAV_ROUTES: readonly NavRouteItem[] = [
   {
-    id: 'live',
-    path: '/live',
-    label: 'Live View',
-    shortLabel: 'Live',
-    title: 'Live Traffic & Dual-Channel View',
-    description:
-      'Side-by-side inspection of cloaked cloud payloads versus masked local context with gated provenance reveal.',
-    moduleBoundary: 'controlroom.sse / cloakroom.cloak',
-    plannedCapabilities: [
-      'Real-time SSE gateway stream filtering by tool, decision, and session',
-      'Synchronized Cloud vs. Local dual-column diff inspector',
-      'Explicit per-record reveal toggle with permanent [SECRET_*] lockout',
-    ],
+    id: 'overview',
+    path: '/',
+    label: 'Overview',
+    icon: LayoutDashboard,
+    description: 'Operational CloakKernel telemetry, approvals, execution activity, and health.',
+    implemented: true,
+  },
+  {
+    id: 'activity',
+    path: '/activity',
+    label: 'Activity',
     icon: Activity,
+    description: 'Full MCP tool invocation stream with cloaked vs. local payload inspection.',
+    implemented: false,
   },
   {
-    id: 'approvals',
-    path: '/approvals',
-    label: 'Approvals',
-    shortLabel: 'Approvals',
-    title: 'Approval Gate & DriftWatch Pins',
-    description:
-      'Digest-bound human authorization queue for external side-effects, tainted flows, and schema pin drift.',
-    moduleBoundary: 'cloakroom.policy / cloakroom.registry / cloakroom.ledger',
-    plannedCapabilities: [
-      'SHA-256 hydrated payload preview with expiry countdown',
-      'Unknown domain, homoglyph, and taint lineage provenance badges',
-      'Tier 1/Tier 2 DriftWatch pin diff inspection and explicit accept/deny controls',
-    ],
-    icon: ShieldCheck,
+    id: 'transactions',
+    path: '/transactions',
+    label: 'Transactions',
+    icon: History,
+    description: 'Append-only WAL transaction ledger, checksums, and verified LIFO undo.',
+    implemented: false,
   },
   {
-    id: 'vault',
-    path: '/vault',
-    label: 'Vault & Policy',
-    shortLabel: 'Vault',
-    title: 'Vault Custody & Privacy Policy',
-    description:
-      'Encrypted session handle inventory, mandatory identifier masking, contextual/analytical tiers, and key lifecycle.',
-    moduleBoundary: 'cloakroom.vault / cloakroom.configuration',
-    plannedCapabilities: [
-      'Key custody seal verification, generation counter, rotate and wipe workflows',
-      'Privacy tier controls (mandatory identifiers, contextual, analytical)',
-      'Server-scoped field policies and gazetteer source diagnostics',
-    ],
-    icon: KeyRound,
+    id: 'security',
+    path: '/security',
+    label: 'Security',
+    icon: Shield,
+    description: 'Privacy tiers, gazetteer sources, taint lineage, and policy enforcement.',
+    implemented: false,
   },
   {
-    id: 'catalog',
-    path: '/catalog',
-    label: 'Catalog Meter',
-    shortLabel: 'Catalog',
-    title: 'Tool Catalog & Surface Meter',
-    description:
-      'Active MCP tool exposure budget, reversibility classification (R0-R4), sink bounds, and pin attestation status.',
-    moduleBoundary: 'cloakroom.discovery / cloakroom.registry',
-    plannedCapabilities: [
-      'Exposed vs. total catalog ratio and approximate schema token footprint',
-      'Filterable binding matrix with reversibility and sink classification',
-      'Structural schema hash and DriftWatch quarantine indicators',
-    ],
-    icon: Gauge,
+    id: 'servers',
+    path: '/servers',
+    label: 'Servers',
+    icon: Server,
+    description: 'Connected downstream MCP servers, reversibility bindings, and DriftWatch pins.',
+    implemented: false,
   },
   {
-    id: 'audit',
-    path: '/audit',
-    label: 'Audit Log',
-    shortLabel: 'Audit',
-    title: 'Signed WAL Ledger & Snapshots',
-    description:
-      'Append-only hash-chained execution log with R2 pre/post state checksums and verified LIFO undo inspection.',
-    moduleBoundary: 'cloakroom.ledger / cloakroom.snapshots',
-    plannedCapabilities: [
-      'Chronological WAL sequence verification and previous-hash continuity view',
-      'Searchable execution status, withheld payloads, and compensation records',
-      'Three-way conflict inspection and verified LIFO rollback controls',
-    ],
-    icon: ScrollText,
+    id: 'settings',
+    path: '/settings',
+    label: 'Settings',
+    icon: Settings,
+    description: 'Vault custody lifecycle, timeout profiles, and Control Room preferences.',
+    implemented: false,
   },
 ] as const;
 
-export function findRouteByPath(pathname: string): RouteDefinition | undefined {
-  return CONTROL_ROOM_ROUTES.find(
-    (route) => pathname === route.path || pathname.startsWith(`${route.path}/`),
+export function findNavRoute(pathname: string): NavRouteItem | undefined {
+  if (pathname === '/') {
+    return NAV_ROUTES[0];
+  }
+  return NAV_ROUTES.find(
+    (route) =>
+      route.path !== '/' && (pathname === route.path || pathname.startsWith(`${route.path}/`)),
   );
 }
