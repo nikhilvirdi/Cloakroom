@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from hmac import compare_digest
 from pathlib import Path
-from threading import Lock
+from threading import Lock, RLock
 from time import monotonic, time
 from typing import Any, Literal, cast
 from uuid import uuid4
@@ -205,7 +205,19 @@ class LedgerStore:
         *,
         clock: Callable[[], datetime] = _utc_now,
         verify_snapshot_receipt: Callable[[PreparedCall, SnapshotReceipt], bool] | None = None,
+        reuse_connection: bool = False,
     ) -> None:
+        """Open (creating if needed) the ledger.
+
+        By default every transaction opens its own connection. A long-running owner (the
+        daemon) passes ``reuse_connection=True`` to keep one connection for its lifetime, which
+        avoids re-opening the database and its write-ahead log for each of the several
+        transactions a single call makes. Every commit still uses the ledger's own
+        ``synchronous`` setting, so durability is unchanged. The owner must call ``close()``.
+        """
+        self._reuse_connection = reuse_connection
+        self._shared: sqlite3.Connection | None = None
+        self._shared_lock = RLock()
         self._db_path = (RuntimePaths().ledger_db if db_path is None else db_path).absolute()
         self._clock = clock
         self._verify_snapshot_receipt = verify_snapshot_receipt
@@ -236,13 +248,30 @@ class LedgerStore:
             raise LedgerError() from None
         return now
 
+    def close(self) -> None:
+        """Release the reused connection, if any. Safe to call more than once."""
+        with self._shared_lock:
+            shared, self._shared = self._shared, None
+            if shared is not None:
+                shared.close()
+
     @contextmanager
     def _read(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
         try:
-            with closing(get_connection(self._db_path)) as conn, conn:
-                conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-                self._require_chain(conn)
-                yield conn
+            if self._reuse_connection:
+                with self._shared_lock:
+                    if self._shared is None:
+                        self._shared = get_connection(self._db_path, shared=True)
+                    conn = self._shared
+                    with conn:
+                        conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                        self._require_chain(conn)
+                        yield conn
+            else:
+                with closing(get_connection(self._db_path)) as conn, conn:
+                    conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                    self._require_chain(conn)
+                    yield conn
         except (KeyError, TypeError, ValueError, OSError, sqlite3.Error):
             raise LedgerError() from None
 

@@ -37,6 +37,7 @@ import math
 import platform
 import shutil
 import socketserver
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -541,6 +542,105 @@ async def latency_for(
     return out
 
 
+# -- B-08: where the ledger's time goes ---------------------------------------------------------------
+
+
+async def _profile_mode(reuse: bool, samples: int) -> dict[str, Any]:
+    """Per-call ledger cost with one connection per transaction or one reused connection.
+
+    Each ledger transaction is split into *setup* (open or reuse a connection, ``BEGIN``, the
+    chain check), *body* (the statements) and *commit* (commit and, for per-transaction
+    connections, close). Patches are applied to the class for the duration of the run only.
+    """
+    from cloakroom.ledger import LedgerStore
+
+    stats: list[tuple[bool, float, float, float]] = []
+    original_read, original_init = LedgerStore._read, LedgerStore.__init__
+
+    @contextmanager
+    def timed(self: Any, *, write: bool = False) -> Iterator[Any]:
+        started = time.perf_counter()
+        with original_read(self, write=write) as conn:
+            ready = time.perf_counter()
+            yield conn
+            done = time.perf_counter()
+        stats.append((write, ready - started, done - ready, time.perf_counter() - done))
+
+    def init(self: Any, *args: Any, **kwargs: Any) -> None:
+        kwargs["reuse_connection"] = reuse
+        original_init(self, *args, **kwargs)
+
+    LedgerStore._read = timed  # type: ignore[method-assign]
+    LedgerStore.__init__ = init  # type: ignore[method-assign]
+    prefix = f"cloakroom.bench.{uuid4().hex}."
+    sink = SmtpSink()
+    result: dict[str, Any] = {}
+    try:
+        with tempfile.TemporaryDirectory(prefix="evalprof_") as scratch:
+            work = Path(scratch)
+            stage(work)
+            for index in range(samples):
+                (work / "documents" / f"lat-{index}.txt").write_bytes(b"x" * FILE_BYTES)
+            with isolated_vault(work, prefix, ledger_pragmas("FULL")):
+                composed = await build(work, "profile", sink.port)
+                try:
+                    plans: dict[str, tuple[str, Callable[[int], dict[str, Any]]]] = {
+                        "R0": ("documents.read_document", lambda _: {"path": "hospital_bill.txt"}),
+                        "R2": (
+                            "documents.write_note",
+                            lambda i: {"filename": f"lat-{i}.txt", "content": f"v{i}"},
+                        ),
+                        "R4": (
+                            "mail_sender.send_mail",
+                            lambda _: {"to": "someone@example.test", "subject": "s", "body": "b"},
+                        ),
+                    }
+                    for label, (tool, arguments) in plans.items():
+                        calls: list[float] = []
+                        shape: list[tuple[int, int, float, float, float]] = []
+                        for index in range(samples):
+                            stats.clear()
+                            started = time.perf_counter()
+                            await call(composed, uuid4().hex, tool, arguments(index))
+                            calls.append((time.perf_counter() - started) * 1000)
+                            shape.append(
+                                (
+                                    len(stats),
+                                    sum(1 for entry in stats if entry[0]),
+                                    sum(entry[1] for entry in stats) * 1000,
+                                    sum(entry[2] for entry in stats) * 1000,
+                                    sum(entry[3] for entry in stats) * 1000,
+                                )
+                            )
+                        median = statistics.median
+                        result[label] = {
+                            "n": samples,
+                            "call_p50_ms": median(calls),
+                            "ledger_transactions_per_call": median(row[0] for row in shape),
+                            "ledger_writes_per_call": median(row[1] for row in shape),
+                            "setup_ms_per_call": median(row[2] for row in shape),
+                            "body_ms_per_call": median(row[3] for row in shape),
+                            "commit_ms_per_call": median(row[4] for row in shape),
+                        }
+                finally:
+                    await composed.aclose()
+    finally:
+        LedgerStore._read = original_read  # type: ignore[method-assign]
+        LedgerStore.__init__ = original_init  # type: ignore[method-assign]
+        sink.close()
+        purge_keychain(prefix)
+    return result
+
+
+async def measure_ledger_profile(samples: int) -> dict[str, Any]:
+    """The ledger's per-call profile before (one connection per transaction) and after reuse."""
+    return {
+        "method": "per-call medians through the production composition root, synchronous=FULL",
+        "per_transaction_connection": await _profile_mode(False, samples),
+        "reused_connection": await _profile_mode(True, samples),
+    }
+
+
 # -- experiment 5: replay divergence --------------------------------------------------------------------------
 
 
@@ -645,6 +745,8 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
     if args.sync_contrast:
         off = await latency_for("OFF", args.samples, None)
         report["latency_synchronous_off_NOT_PRODUCTION"] = off["latency"]
+    if args.ledger_profile:
+        report["ledger_profile"] = await measure_ledger_profile(args.profile_samples)
     report["replay_divergence"] = await measure_replay()
     report["not_established"] = not_established()
     return report
@@ -690,6 +792,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="also measure a non-production synchronous=OFF run",
     )
+    parser.add_argument(
+        "--ledger-profile",
+        action="store_true",
+        help="also profile the ledger's per-call cost with and without a reused connection",
+    )
+    parser.add_argument("--profile-samples", type=int, default=40)
     parser.add_argument("--child-crash", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--work", help=argparse.SUPPRESS)
     parser.add_argument("--root-name", help=argparse.SUPPRESS)

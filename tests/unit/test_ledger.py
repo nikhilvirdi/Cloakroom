@@ -5,12 +5,13 @@ from __future__ import annotations
 import sqlite3
 import threading
 import time
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 import pytest
@@ -43,9 +44,15 @@ def _isolated_signing_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(signing, "_SIGNING_KEY", Ed25519PrivateKey.generate())
 
 
-@pytest.fixture
-def temp_ledger(tmp_path: Path) -> LedgerStore:
-    return LedgerStore(tmp_path / "ledger.db")
+@pytest.fixture(params=[False, True], ids=["per-transaction", "reused-connection"])
+def temp_ledger(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[LedgerStore]:
+    """Every ledger behaviour is exercised both ways: one connection per transaction (the
+    default) and one reused connection (what the daemon uses)."""
+    store = LedgerStore(tmp_path / "ledger.db", reuse_connection=request.param)
+    try:
+        yield store
+    finally:
+        store.close()
 
 
 def _make_draft(
@@ -694,3 +701,201 @@ def test_legacy_ledger_schema_upgrade_preserves_existing_signed_rows(tmp_path: P
         assert conn.execute("PRAGMA user_version").fetchone() == (1,)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     assert upgraded.reserve_request(_typed_request()).status is ReservationStatus.RESERVED
+
+
+class TestReusedConnection:
+    """B-08: the daemon keeps one connection; durability and crash behaviour must not change."""
+
+    def test_one_connection_serves_every_transaction(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from cloakroom.ledger import schema as ledger_schema
+        from cloakroom.ledger import store as store_module
+
+        opened: list[bool] = []
+        real = ledger_schema.get_connection
+
+        def counting(path: Path, **kwargs: Any) -> sqlite3.Connection:
+            opened.append(bool(kwargs.get("shared")))
+            return real(path, **kwargs)
+
+        monkeypatch.setattr(store_module, "get_connection", counting)
+        shared = LedgerStore(tmp_path / "shared.db", reuse_connection=True)
+        plain = LedgerStore(tmp_path / "plain.db")
+        try:
+            opened.clear()
+            for _ in range(10):
+                shared.append_transition(_make_draft())
+                shared.recent_entries(3)
+            assert opened == [True], "one shared connection, opened once, for 20 transactions"
+            opened.clear()
+            for _ in range(5):
+                plain.append_transition(_make_draft())
+            assert opened == [False] * 5, "the default still opens one per transaction"
+        finally:
+            shared.close()
+
+    def test_every_commit_keeps_the_durable_settings(self, tmp_path: Path) -> None:
+        store = LedgerStore(tmp_path / "ledger.db", reuse_connection=True)
+        try:
+            store.append_transition(_make_draft(status="DISPATCHED"))
+            assert store._shared is not None
+            assert store._shared.execute("PRAGMA synchronous").fetchone()[0] == 2  # FULL
+            assert store._shared.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        finally:
+            store.close()
+
+    def test_close_releases_the_file_and_the_store_still_works_afterwards(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "ledger.db"
+        store = LedgerStore(path, reuse_connection=True)
+        store.append_transition(_make_draft())
+        store.close()
+        store.close()  # idempotent
+        assert len(store.recent_entries(5)) == 1, "it reopens lazily rather than failing"
+        store.close()
+        path.unlink()  # a lingering handle would make this fail on Windows
+        for sidecar in (path.with_name("ledger.db-wal"), path.with_name("ledger.db-shm")):
+            assert not sidecar.exists()
+
+    def test_concurrent_threads_share_it_safely(self, tmp_path: Path) -> None:
+        store = LedgerStore(tmp_path / "ledger.db", reuse_connection=True)
+        try:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(lambda _: store.append_transition(_make_draft()), range(60)))
+            assert store.verify_chain() == (True, None)
+            assert len(store.recent_entries(100)) == 60
+        finally:
+            store.close()
+
+    def test_a_process_killed_with_a_reused_connection_recovers_as_uncertain(
+        self, tmp_path: Path
+    ) -> None:
+        """Parity with the per-transaction store: DISPATCHED survives a hard exit."""
+        import subprocess
+        import sys
+
+        path = tmp_path / "ledger.db"
+        script = (
+            "import os, sys, uuid\n"
+            "from pathlib import Path\n"
+            "from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey\n"
+            "from cloakroom.ledger import LedgerStore, signing\n"
+            "signing._SIGNING_KEY = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))\n"
+            "store = LedgerStore(Path(sys.argv[1]), reuse_connection=True)\n"
+            "store.append_transition({\n"
+            "    'session_id': 's', 'tx_id': uuid.uuid4().hex, 'jsonrpc_req_id': 'r1',\n"
+            "    'traceparent': '00-' + uuid.uuid4().hex + '-' + uuid.uuid4().hex[:16] + '-01',\n"
+            "    'tool_id': 'a.b', 'structural_schema_hash': 'a' * 64, 'binding_hash': 'b' * 64,\n"
+            "    'reversibility_class': 'R2', 'sink_class': 'LOCAL_CLOSED',\n"
+            "    'cloaked_args_json': '{}', 'status': 'DISPATCHED'})\n"
+            "os._exit(0)  # no close, no handler: the connection is simply gone\n"
+        )
+        subprocess.run([sys.executable, "-c", script, str(path)], check=True, timeout=60)
+        signing._SIGNING_KEY = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+        survivor = LedgerStore(path)
+        recovered = survivor.recover_on_startup()
+        assert [entry.status for entry in recovered] == [WalStatus.UNCERTAIN]
+        assert survivor.verify_chain() == (True, None)
+
+
+class TestOpenAfterHardKill:
+    """Right after a hard kill Windows can briefly refuse the first open (disk I/O error)."""
+
+    class _Stub:
+        instances: list[TestOpenAfterHardKill._Stub]
+
+        def __init__(self, failures: list[str]) -> None:
+            self.failures = failures
+            self.closed = False
+            self.row_factory: Any = None
+
+        def execute(self, sql: str) -> Any:
+            if self.failures:
+                raise sqlite3.OperationalError(self.failures.pop(0))
+            return self
+
+        def close(self) -> None:
+            self.closed = True
+
+    def _install(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scripted: list[list[str]]
+    ) -> tuple[Path, list[TestOpenAfterHardKill._Stub]]:
+        from cloakroom.ledger import schema as ledger_schema
+
+        path = tmp_path / "ledger.db"
+        path.write_bytes(b"")
+        made: list[TestOpenAfterHardKill._Stub] = []
+
+        def fake_connect(*_args: Any, **_kwargs: Any) -> TestOpenAfterHardKill._Stub:
+            stub = self._Stub(scripted[min(len(made), len(scripted) - 1)])
+            made.append(stub)
+            return stub
+
+        monkeypatch.setattr("cloakroom.ledger.schema.sqlite3.connect", fake_connect)
+        monkeypatch.setattr(ledger_schema, "_OPEN_RETRY_SECONDS", 0.0)
+        return path, made
+
+    def test_a_transient_error_is_retried_and_each_failed_attempt_is_closed(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from cloakroom.ledger.schema import get_connection
+
+        path, made = self._install(
+            monkeypatch, tmp_path, [["disk I/O error"], ["disk I/O error"], []]
+        )
+        connection = get_connection(path)
+        assert cast(Any, connection) is made[-1] and len(made) == 3
+        assert [stub.closed for stub in made] == [True, True, False]
+
+    def test_it_gives_up_after_the_limit(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from cloakroom.ledger import schema as ledger_schema
+
+        path, made = self._install(monkeypatch, tmp_path, [["disk I/O error"] * 50])
+        monkeypatch.setattr(ledger_schema, "_OPEN_ATTEMPTS", 5)
+        with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
+            ledger_schema.get_connection(path)
+        assert len(made) == 5 and all(stub.closed for stub in made)
+
+    @pytest.mark.parametrize("message", ["database is locked", "unable to open database file"])
+    def test_any_other_error_is_raised_at_once(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, message: str
+    ) -> None:
+        from cloakroom.ledger.schema import get_connection
+
+        path, made = self._install(monkeypatch, tmp_path, [[message]])
+        with pytest.raises(sqlite3.OperationalError, match=message):
+            get_connection(path)
+        assert len(made) == 1 and made[0].closed
+
+
+@pytest.mark.asyncio
+async def test_the_ledger_profile_shows_where_reuse_saves_time() -> None:
+    """The profile that backs B-08's before/after claim: same work, much less setup and commit."""
+    import importlib.util
+    import sys as _sys
+
+    path = Path(__file__).resolve().parents[2] / "benchmarks" / "eval_transactions_latency.py"
+    spec = importlib.util.spec_from_file_location("eval_transactions_latency", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    _sys.modules["eval_transactions_latency"] = module
+    spec.loader.exec_module(module)
+
+    profile = await module.measure_ledger_profile(4)
+    before, after = profile["per_transaction_connection"], profile["reused_connection"]
+    for label in ("R0", "R2", "R4"):
+        # The calls do the same ledger work either way...
+        assert (
+            before[label]["ledger_transactions_per_call"]
+            == after[label]["ledger_transactions_per_call"]
+        )
+        assert before[label]["ledger_writes_per_call"] == after[label]["ledger_writes_per_call"]
+        assert after[label]["ledger_writes_per_call"] >= 3
+        # ...and the saving is in opening and closing connections, not in the statements.
+        overhead_before = before[label]["setup_ms_per_call"] + before[label]["commit_ms_per_call"]
+        overhead_after = after[label]["setup_ms_per_call"] + after[label]["commit_ms_per_call"]
+        assert overhead_after < overhead_before

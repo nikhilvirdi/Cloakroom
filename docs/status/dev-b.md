@@ -80,10 +80,26 @@ Notes for the integration owner (C-03):
 
 ### Stage 5: Post-MVP
 
-#### B-08: Write-Path Optimization
-**Status:** NOT STARTED  
-**Branch:** —  
-**Description:** Optimize write performance
+#### B-08: Profile-Driven Ledger Write-Path Optimization
+**Status:** DONE ON `feature/stage5-hardening` (not yet merged)
+**Description:** Profile the ledger's per-call cost and remove the connection overhead, keeping every commit durable
+
+**Profile first (Windows, `synchronous=FULL`, per call).** One call makes 8 to 13 ledger transactions, 5 or 6 of them writes. With one connection per transaction the ledger cost about 54 to 83 ms of a 149 to 172 ms call, split into setup 22 to 39 ms (a fresh connection's first file touch is about 2 to 3 ms), body 5 to 13 ms and commit-plus-close 28 to 37 ms. Total fsync is only about 24 to 28 ms (a `synchronous=OFF` diagnostic run), and the three non-critical fsyncs could save under 14 ms, so relaxing fsync was not the best lever.
+
+**Change (user-approved: connection reuse, opt-in).**
+- `LedgerStore(..., reuse_connection=True)` keeps one connection for its lifetime behind a lock; `close()` releases it. `compose_pipeline` turns it on and registers `close` on its exit stack. A plain `LedgerStore()` is unchanged (one connection per transaction), so the CLI, replay and tests behave as before.
+- **No durability change.** Every commit still uses `synchronous=FULL`, including `DISPATCHED`; a test asserts the reused connection reports `synchronous=FULL` and `journal_mode=wal`. No transaction was merged or split, so the pre-dispatch `DISPATCHED` fsync invariant is untouched. No port changed.
+
+**Measured result (same 30-call sequence, in-repo `--ledger-profile`).** Ledger cost per call falls to about 11 to 16 ms (setup 3.5 to 6 ms, commit 5 ms). Median call time: R0 149 to 108 ms, R2 172 to 115 ms, R4 171 to 106 ms (28 to 38% lower). Controlled 100-call comparisons, two rounds each, agree: R0 p50 182/186 to 143/136 ms, R2 233/234 to 161/164 ms, R4 258/257 to 200/185 ms; p95 improved or held.
+
+**Crash recovery, parity checked.** The test file now runs every ledger test in both modes (75 tests pass); the Gate 1 to 3 end-to-end tests pass, including the crash scenario; and the benchmark's real hard kill of a child process recovered 5 of 5 as `UNCERTAIN` with a verifying chain and nothing resent, the same as before.
+
+**One regression found and fixed on the way.** With a reused connection a killed process leaves its `-wal` and `-shm` behind (the old design deleted them on every close), and on Windows the first open right afterwards failed for under half a second with `disk I/O error`. `get_connection` now retries only that error, for at most 4 s, closing each failed attempt; any other error is raised at once. Covered by three unit tests.
+
+**Not established / limits.**
+- Benchmark latency is noisy on this machine. One full benchmark run after the change gave R4 p50 405 ms (p95 631 ms), worse than before, while the same run's R0 and R2 improved and four other runs of R4 (isolated or controlled) gave 176 to 213 ms. I could not reproduce the 405 ms run and have not found its cause; treat single-run R4 figures with caution.
+- Crash testing here is a process kill. A power loss or OS crash is not exercised, though no commit was made less durable.
+- Windows only.
 
 #### B-09: OS Confinement & Anchoring
 **Status:** NOT STARTED  
