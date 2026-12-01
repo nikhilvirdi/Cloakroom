@@ -152,6 +152,7 @@ The nine-stage pipeline needs to read the signed ledger in ways the frozen `Ledg
 | `get_entry(entry_id)` | `inspect_status` reports outcomes and retained cloaked results |
 | `open_approvals()` | Resume deferred approvals after a restart and feed the Control Room |
 | `rebind_prepared(old, new)` | Keep an approval valid when the vault revision advances while it waits |
+| `recent_entries(limit, before_seq)` | Read-only, paged timeline for the Control Room (B-05); changes no state |
 
 `rebind_prepared` is the only method that changes authorization state. It is allowed only for an approval-bound entry that is unexpired and not dispatched, and only when the re-hydrated payload hash is identical and the vault generation is unchanged. The approval binds the hash of the exact bytes, not the vault revision, so this cannot widen what was approved. Each method lands with its own tests in a separate commit.
 

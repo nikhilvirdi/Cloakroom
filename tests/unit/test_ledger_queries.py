@@ -229,3 +229,24 @@ def test_open_approvals_omits_expired_ones(tmp_path: Path) -> None:
     assert [c.call.entry_id for c in ledger.open_approvals()] == [challenge.call.entry_id]
     clock.now += timedelta(minutes=1)
     assert ledger.open_approvals() == ()
+
+
+def test_recent_entries_pages_newest_first_with_one_row_per_request(tmp_path: Path) -> None:
+    ledger = _ledger(tmp_path / "ledger.db")
+    entries = [_commit(ledger, _request(n)) for n in range(1, 6)]
+    ledger.record_compensation(entries[0].entry_id, WalStatus.COMPENSATED)
+
+    page = ledger.recent_entries(limit=3)
+    assert [e.seq_no for e in page] == sorted((e.seq_no for e in page), reverse=True)
+    assert len(page) == 3 and len({e.tool_id + str(e.jsonrpc_req_id) for e in page}) == 3
+
+    older = ledger.recent_entries(limit=10, before_seq=page[-1].seq_no)
+    seen = [e.seq_no for e in page + older]
+    assert len(seen) == len(set(seen)) == 5, "paging neither repeats nor skips a request"
+    assert {e.status for e in page + older} == {WalStatus.COMMITTED, WalStatus.COMPENSATED}
+    assert len(ledger.recent_entries(limit=0)) == 1 and len(ledger.recent_entries(limit=10**6)) == 5
+    for bad in ("5", 1.5, None):
+        with pytest.raises(LedgerError):
+            ledger.recent_entries(limit=bad)  # type: ignore[arg-type]
+    with pytest.raises(LedgerError):
+        ledger.recent_entries(before_seq="x")  # type: ignore[arg-type]

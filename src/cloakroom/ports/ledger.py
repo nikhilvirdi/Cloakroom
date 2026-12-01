@@ -169,6 +169,14 @@ class LedgerPort(Protocol):
         """Rebuild the unexpired, undispatched approvals (awaiting or approved) from the ledger."""
         ...
 
+    def recent_entries(self, limit: int = 100, before_seq: int | None = None) -> list[WalEntry]:
+        """Return the latest row of each request, newest first, for read-only timelines.
+
+        ``limit`` is clamped to 1..500. ``before_seq`` pages backwards: only rows with a
+        smaller sequence number are returned. Nothing here changes authorization state.
+        """
+        ...
+
     def committed_r2_entries(self, tx_id: str) -> list[WalEntry]:
         """Return the latest committed, snapshot-backed R2 row per request in a transaction.
 

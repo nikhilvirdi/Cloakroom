@@ -32,9 +32,16 @@
 ### Stage 3: Control Room & Pack
 
 #### B-05: Hardened Control Room
-**Status:** NOT STARTED  
-**Branch:** —  
+**Status:** PR READY  
+**Branch:** feature/dev-b/b05-control-room  
 **Description:** Implement FastAPI control room with SSE
+
+Notes for the integration owner (C-03):
+- Contract change approved by the coordinator: `LedgerPort.recent_entries` (separate commit, recorded in `docs/DECISIONS.md`).
+- Wiring needed from `pipeline/` (Dev C): pass `ControlRoomApprovals` as the `ApprovalResolver`; supply `TaintControl`, `PinSource`, `CardContextSource`, `Decloaker` (never called for SECRET handles), and `RollbackNotifier` (the pipeline needs a public way to queue a rollback notice for a session). Call `build_control_room(...)` from cloakd with a secret path under the run dir.
+- Bootstrap secret: owner-only file, single use, 10 minute expiry, destroyed after 5 wrong guesses. Default listen address 127.0.0.1:8765 (loopback only).
+- Static assets live in `src/cloakroom/controlroom/static/`; packaging must include them. The React app in `frontend/` is untouched and unwired.
+- Verified on Windows, including a live browser pass over all four views.
 
 #### B-06: Pack Servers & Init Wizard
 **Status:** NOT STARTED  
