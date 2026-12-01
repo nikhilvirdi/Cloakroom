@@ -212,6 +212,20 @@ The nine-stage pipeline needs to read the signed ledger in ways the frozen `Ledg
 - **The tainted-session rule is kept.** Once a session has read untrusted content, every later call that is not an explicitly allowed case needs approval, including local `R0` reads. The cost is measured, not hidden: a benign six-call workflow needed five approvals (`tests/security/test_redteam_suite.py`). The rule is the safer default and is not changed for the MVP. Relaxing it (for example allowing local reads while still gating writes, `R4` and open-world sinks) would need a new decision, a change in `policy/engine.py`, and a passing red-team suite.
 - **The scripted host gives its first request a 30 s start-up allowance.** Ordinary requests keep the 5 s limit. The first request waits for a freshly spawned server to import its stack, which exceeded 5 s under load and made `tests/unit/test_paperwork_servers.py` fail intermittently. Under six parallel runs the old harness failed 7 to 9 tests per run; with the change all runs passed.
 
+## Cached integrity checks (post-MVP)
+
+**Status:** accepted by the user. **Owner:** Dev C records; the change is in the Dev B ledger and the Dev A vault.
+
+**Problem, measured.** Per-call latency grew linearly with the number of calls already made (about 464 ms for calls 1 to 50, about 3280 ms for calls 251 to 300 on a quiet machine). A profile put about 44% of the time in the ledger re-verifying the whole signed chain on every transaction and about 31% in the vault re-scanning every entity and issued handle on every operation.
+
+**Decision.** Keep both checks, but stop repeating the full scan on every transaction.
+- **Ledger.** Each `LedgerStore` remembers the last verified entry (sequence number and hash). A transaction re-verifies that last entry completely (hash and signature), checks that the rows up to it are still contiguous, and verifies only the entries added since, linked to the remembered hash. A full verification of the whole chain still runs when the store is opened, in `cloak verify`, and at least every `FULL_VERIFY_SECONDS` (300 s) while the process runs.
+- **Vault.** The authenticated commit record is still read and compared on every operation. The full inventory scan is skipped while all of the following hold: the in-memory commit equals the one last fully verified; the entity and issued-handle row counts equal those recorded at that verification; and less than `_FULL_VERIFY_SECONDS` (300 s) has passed. Our own writes record the new state themselves. Opening, rotation, purge, recovery and export keep their full checks.
+
+**What this gives up.** Between full verifications, a process holding the ledger or vault open will not notice an out-of-band edit to an older row that leaves row counts and the last entry unchanged. Such an edit is still caught at the next full verification (at most 300 s later), on the next open, and by `cloak verify`. Appends, deletions, truncation and edits to the newest ledger entry are caught immediately. The append-only SQLite triggers, the signed hash chain and the authenticated vault records are unchanged, so this window only matters to an attacker who can already write the database files while the daemon runs.
+
+**Not changed.** Recomputing the issued-handle root on every vault write is inherent to its sorted-order hash and stays O(issued handles). If latency still grows after this change, that term is the remaining cause and needs a data-structure decision of its own.
+
 ## Decisions requiring verification
 
 | Item | What remains to be established |
