@@ -304,6 +304,10 @@ uv run pytest
 uv build
 ```
 
+### Web UI
+
+The `frontend/` web UI (landing page and Control Room) runs beside the daemon; see [docs/FRONTEND.md](docs/FRONTEND.md).
+
 ### Demo
 
 A narrated run of the whole gateway over all 13 pack tools, with an injected email trying to make a scripted assistant leak data and change records, is in [docs/DEMO.md](docs/DEMO.md) (`demo/scenario.py`). The assistant is a script, not a model, and everything is synthetic.

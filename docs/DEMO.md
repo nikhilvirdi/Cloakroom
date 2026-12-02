@@ -42,7 +42,7 @@ uv run python demo/scenario.py
 This starts the scenario and a loopback mail sink. It pauses at every approval card until a
 person decides it.
 
-**Sign in to the Control Room** at `http://127.0.0.1:8765/`. Type that address into the browser's
+**Sign in to the Control Room** at `http://127.0.0.1:8765/` (the built-in page; for the new web UI see `docs/FRONTEND.md` and use `http://localhost:8765/`). Type that address into the browser's
 address bar yourself (opening it from a link or another page is refused as a cross-site request),
 then paste the single line from `.demo\cloak\run\controlroom.secret`. The secret works once and
 expires after ten minutes, so sign in just before you start the scenario.
