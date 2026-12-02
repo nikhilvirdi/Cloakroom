@@ -1,0 +1,91 @@
+name: Personalized README Generator
+
+on:
+  push:
+    branches:
+      - main
+      - brownie1-demo1
+    paths-ignore:
+      - "README.md"
+      - ".github/workflows/**"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Update mode (commit or pr)"
+        required: false
+        default: "commit"
+        type: choice
+        options:
+          - commit
+          - pr
+
+concurrency:
+  group: whackiest-readme-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  generate-readme:
+    name: Update Personalized README
+    runs-on: ubuntu-latest
+    if: github.actor != 'github-actions[bot]' && !contains(github.event.head_commit.message, '[skip ci]')
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 15
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Generate personalized README
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          WHACKIEST_LLM_BASE_URL: ${{ vars.WHACKIEST_LLM_BASE_URL }}
+          WHACKIEST_PROVIDER: ${{ vars.WHACKIEST_PROVIDER }}
+          WHACKIEST_GEMINI_MODEL: ${{ vars.WHACKIEST_GEMINI_MODEL }}
+          WHACKIEST_OPENAI_MODEL: ${{ vars.WHACKIEST_OPENAI_MODEL }}
+        run: python3 -m tools.whackiest.readme_generator --repo . --write
+
+      - name: Check for README changes
+        id: readme_diff
+        run: |
+          if git diff --quiet -- README.md; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Commit or open PR for updated README
+        if: steps.readme_diff.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          README_MODE: ${{ github.event.inputs.mode || vars.WHACKIEST_README_MODE || 'commit' }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if [ "$README_MODE" = "pr" ]; then
+            BRANCH="whackiest/update-readme-${GITHUB_REF_NAME}"
+            git checkout -B "$BRANCH"
+            git add README.md
+            git commit -m "scribble: update personalized README [skip ci]"
+            git push --force-with-lease origin "$BRANCH"
+            gh pr create \
+              --base "$GITHUB_REF_NAME" \
+              --head "$BRANCH" \
+              --title "scribble: update personalized README" \
+              --body "Automated personalized README update generated from repository profile and recent commits." \
+              || gh pr edit "$BRANCH" --body "Automated personalized README update generated from repository profile and recent commits."
+          else
+            git add README.md
+            git commit -m "scribble: update personalized README [skip ci]"
+            git push
+          fi

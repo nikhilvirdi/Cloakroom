@@ -1,0 +1,5 @@
+[project]
+name = "splitledger"
+version = "0.2.0"
+description = "Escrow and settlement ledger for invoice clearing"
+dependencies = ["cryptography>=43", "pydantic>=2.8"]

@@ -1,0 +1,4 @@
+torch>=2.3
+transformers>=4.41
+scikit-learn>=1.5
+datasets>=2.19

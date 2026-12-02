@@ -1,0 +1,8 @@
+[project]
+name = "envguard-cli"
+version = "0.1.0"
+description = "Developer CLI tool to validate environment schemas and pre-commit hooks"
+dependencies = ["typer>=0.12"]
+
+[project.scripts]
+envguard = "envguard.cli:main"

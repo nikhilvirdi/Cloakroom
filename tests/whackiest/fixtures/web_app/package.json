@@ -1,0 +1,14 @@
+{
+  "name": "campus-pulse-web",
+  "version": "1.0.0",
+  "description": "Real-time campus event map and collaborative study rooms web app",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "react": "^18.3.0",
+    "react-dom": "^18.3.0",
+    "tailwindcss": "^3.4.0"
+  }
+}
