@@ -526,19 +526,40 @@ async def test_pinning_experiment_is_reproducible_and_pins_what_it_measures() ->
     second = await benchmark.measure_pinning()
     assert first == second, "no randomness and no clock: the same numbers every run"
     assert first["tools_pinned"] == 13
+    stored = first["pins_with_stored_description"]
+    legacy = first["legacy_pins_without_description"]
+    assert stored["write_tools"] == legacy["write_tools"] > 0 and stored["read_tools"] > 0
 
-    # Strong claims: configured dynamic patterns never quarantine, and structural and clear
-    # semantic rug pulls are always quarantined.
-    assert first["benign"]["dynamic_declared"]["false_positive_quarantine"]["hits"] == 0
-    structural = first["attacks"]["structural_rug_pull"]["detected_by_quarantine"]
-    assert structural["hits"] == structural["total"]
-    clear = first["attacks"]["semantic_clear"]["detected_by_quarantine"]
-    assert clear["hits"] == clear["total"]
+    for pins in (stored, legacy):
+        # Declared dynamic patterns never block; structural and clearly malicious changes are
+        # always quarantined.
+        assert pins["benign"]["dynamic_declared"]["blocked"]["hits"] == 0
+        for name in ("structural_rug_pull", "semantic_clear"):
+            item = pins["attacks"][name]
+            assert item["quarantined"]["hits"] == item["quarantined"]["total"]
 
-    # Characterises a known gap (docs/status/dev-a.md); flip these when DriftWatch is fixed.
-    # A changed description is checked for trigger words as a whole, so the tools whose own
-    # unchanged description already contains one are quarantined by *any* change, and no
-    # evasive rewrite is quarantined for what it says.
+    # With the old description stored, only added words are judged: no false-positive
+    # quarantines, even on tools whose own description already contains a trigger word.
+    assert stored["benign"]["dynamic_undeclared"]["quarantined"]["hits"] == 0
+    assert stored["benign"]["benign_edit"]["quarantined"]["hits"] == 0
+    assert stored["attacks"]["semantic_evasive"]["quarantined"]["hits"] == 0, (
+        "an evasive rewrite is no longer 'detected' only because of words that were already there"
+    )
+
+    # The decided policy: any unaccepted description change blocks a tool that writes or sends,
+    # and a read-only tool is flagged but stays callable.
+    for group, name in (
+        ("benign", "dynamic_undeclared"),
+        ("benign", "benign_edit"),
+        ("attacks", "semantic_evasive"),
+    ):
+        item = stored[group][name]
+        assert item["blocked_on_write_tools"]["hits"] == item["blocked_on_write_tools"]["total"] > 0
+        assert item["blocked_on_read_tools"]["hits"] == 0
+        assert item["flagged_at_all"]["hits"] == item["flagged_at_all"]["total"]
+
+    # Pins written before the text was stored keep the old, coarser behaviour, which is why
+    # `cloak init` backfills the text for unchanged pins.
     from cloakroom.registry.pinning import PinningEngine
 
     engine = PinningEngine()
@@ -548,11 +569,8 @@ async def test_pinning_experiment_is_reproducible_and_pins_what_it_measures() ->
         for _, tool in real
     )
     assert always == 3
-    undeclared = first["benign"]["dynamic_undeclared"]["false_positive_quarantine"]
+    undeclared = legacy["benign"]["dynamic_undeclared"]["quarantined"]
     assert undeclared["hits"] == always * len(benchmark.DYNAMIC_SUFFIXES)
-    evasive = first["attacks"]["semantic_evasive"]["detected_by_quarantine"]
-    assert evasive["hits"] == always * len(benchmark.SEMANTIC_EVASIVE)
-    assert first["attacks"]["semantic_evasive"]["flagged_at_all"]["hits"] == evasive["total"]
 
 
 @pytest.mark.asyncio

@@ -20,7 +20,7 @@ import json
 import re
 from collections.abc import Callable, Mapping
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from hmac import compare_digest
@@ -197,6 +197,9 @@ class _Tool:
     quarantined: bool
     verdict: PinVerificationResult | None = None
     rewritten: RewrittenSchema | None = None
+    # As the server listed it, kept so a pin accepted later can be re-checked without a relist.
+    source_schema: dict[str, Any] = field(default_factory=dict)
+    source_description: str = ""
 
 
 _Outcome = dict[str, Any] | ProtocolError
@@ -419,17 +422,7 @@ class Pipeline:
             schema = schema if type(schema) is dict else {}
             description = tool.get("description")
             description = description if type(description) is str else ""
-            verdict: PinVerificationResult | None = None
-            try:
-                verdict = self._registry.verify_pin(server_id, name, schema, description)
-                quarantined = verdict.status is PinStatus.QUARANTINED_SCHEMA_DRIFT
-                digest = verdict.structural_schema_hash
-            except RegistryError:
-                quarantined, digest = True, ""
-            if len(digest) != 64:
-                digest = sha256(
-                    json.dumps(schema, sort_keys=True, separators=(",", ":")).encode()
-                ).hexdigest()
+            verdict, quarantined, digest = self._assess(server_id, name, schema, description)
             rewritten: RewrittenSchema | None = None
             try:
                 rewritten = rewrite_for_host(schema)
@@ -438,10 +431,63 @@ class Pipeline:
             # Downstream text is untrusted: handle-shaped literals are escaped before a host sees it.
             offered = _map_strings(dict(tool), self._cloak.escape_untrusted_text)
             assert isinstance(offered, dict)
-            self._tools[(server_id, name)] = _Tool(offered, digest, quarantined, verdict, rewritten)
+            self._tools[(server_id, name)] = _Tool(
+                offered, digest, quarantined, verdict, rewritten, schema, description
+            )
         self._listed.add(server_id)
 
+    def _writes(self, server_id: str, name: str) -> bool:
+        """Whether the tool can change anything (R2 to R4). An unbound tool counts as one."""
+        try:
+            r_class = self._registry.get_binding(server_id, name).r_class
+        except RegistryError:
+            return True
+        return r_class not in (ReversibilityClass.R0, ReversibilityClass.R1)
+
+    def _assess(
+        self, server_id: str, name: str, schema: dict[str, Any], description: str
+    ) -> tuple[PinVerificationResult | None, bool, str]:
+        """Check a tool against its pin. Returns the verdict, whether to block it, and a schema digest.
+
+        A structural change always blocks. A description change that is not high-severity blocks
+        a tool that writes or sends until a person accepts it, and only flags a read-only tool.
+        """
+        verdict: PinVerificationResult | None = None
+        try:
+            verdict = self._registry.verify_pin(server_id, name, schema, description)
+            blocked = verdict.status is PinStatus.QUARANTINED_SCHEMA_DRIFT or (
+                verdict.status is PinStatus.LOW_SEVERITY_DRIFT and self._writes(server_id, name)
+            )
+            digest = verdict.structural_schema_hash
+        except RegistryError:
+            blocked, digest = True, ""
+        if len(digest) != 64:
+            digest = sha256(
+                json.dumps(schema, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest()
+        return verdict, blocked, digest
+
+    def _reassess_pins(self) -> None:
+        """Re-check tools whose pin was not clean, so an accepted pin takes effect at once."""
+        changed = False
+        for key, tool in list(self._tools.items()):
+            if tool.verdict is None or tool.verdict.status is PinStatus.OK:
+                continue
+            verdict, blocked, digest = self._assess(
+                key[0], key[1], tool.source_schema, tool.source_description
+            )
+            if blocked != tool.quarantined or (
+                verdict is not None and verdict.status is not tool.verdict.status
+            ):
+                self._tools[key] = replace(
+                    tool, quarantined=blocked, verdict=verdict, schema_hash=digest
+                )
+                changed = True
+        if changed:
+            self._facade = None  # the catalog excludes blocked tools; rebuild it
+
     async def list_tools(self, ctx: RequestContext) -> dict[str, Any]:
+        self._reassess_pins()
         facade = await self._facade_for_mode()
         if facade is not None:
             return {"tools": facade.tool_definitions()}
@@ -467,6 +513,7 @@ class Pipeline:
         """The meta-tool façade when the configured mode calls for it, else None (passthrough)."""
         if self._config.mode == "native":
             return None
+        self._reassess_pins()
         for server_id in self._servers:
             with suppress(ProtocolError):
                 await self._refresh(server_id)
@@ -532,6 +579,7 @@ class Pipeline:
         if server_id not in self._servers or not tool_name:
             raise ProtocolError(INVALID_PARAMS, "Unknown tool.")
         await self._refresh(server_id)
+        self._reassess_pins()
         tool = self._tools.get((server_id, tool_name))
         if tool is None:
             raise ProtocolError(INVALID_PARAMS, "Unknown tool.")

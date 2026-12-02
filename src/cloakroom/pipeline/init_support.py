@@ -58,6 +58,9 @@ class RegistryPinHasher:
                 self._engine.compute_description_hash(
                     str(tool.get("description") or ""), record.dynamic_description_patterns
                 ),
+                self._engine.normalize_description(
+                    str(tool.get("description") or ""), record.dynamic_description_patterns
+                ),
             )
 
 

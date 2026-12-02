@@ -1,7 +1,7 @@
 # Cloakroom Project Progress
 
 **Current Branch:** `integration`  
-**Last Snapshot:** Stage 4 merged and the Core MVP release gate (C-04) passed on `integration` (Windows). The release stays on `integration`; nothing is on `main`.
+**Last Snapshot:** Stage 5 merged on `integration` (A-07, B-08, B-09; B-10 deferred) on top of the passed Core MVP release gate (C-04). Windows only. The release stays on `integration`; nothing is on `main`.
 **Baseline Commit:** `415e167` on `main`
 
 ---
@@ -12,7 +12,7 @@
 
 The hexagonal port interfaces, v2.1 DTOs, zero-torch dependency lock, import-linter boundaries, and developer status files have been established on the `integration` branch.
 
-**Remaining Work:** Stage 5 (`A-07`, `B-08`, `B-09`, `B-10`) is open. Linux/macOS-only checks (POSIX symlinks, `FICLONE` reflink, `getpeereid`/`SO_PEERCRED`, Unix-socket IPC) have not run and are skipped on Windows.
+**Remaining Work:** see the open items under Stage 5 below. Linux/macOS-only checks (POSIX symlinks, `FICLONE` reflink, `getpeereid`/`SO_PEERCRED`, Unix-socket IPC) have not run and are skipped on Windows.
 
 ## Gate 1 Integration Status
 
@@ -129,16 +129,48 @@ Merged into `integration` with `--no-ff`, in order A-06 (`3b283c4`) then B-07 (`
 
 **Gates (Windows).** `ruff check`, `ruff format --check`, `mypy src`, `mypy tests` and the four import-linter contracts pass. `pytest tests/unit tests/security tests/integration -W error`: 994 passed, 7 skipped (baseline 950 passed, 7 skipped), 0 new failures. `uv build` succeeds with `uv_build` installed in the venv and `--no-build-isolation`; the isolated build fails on this machine with a Windows file-lock error in uv's cache (environment, not code). A fresh venv built from hash-locked runtime and dev requirements plus the built wheel ran the Medical Bill end-to-end test three times, 5 of 5 stages passing each time.
 
-**Post-C-04 follow-ups (local branch `fix/c04-followups`, not yet merged or pushed)**
+**Post-C-04 follow-ups (merged into `integration` as `b32220c`)**
 - *Flaky test fixed.* The scripted host's first request (`initialize`) now has a 30 s start-up allowance; other requests keep 5 s. Reproduced first: six parallel runs of `test_paperwork_servers.py` failed 7 to 9 tests each with the old harness and passed 26 of 26 with the fix.
 - *Tainted-session rule kept* by the user's decision (ADR in `docs/DECISIONS.md`); it costs 5 approvals in a six-call benign workflow.
 - *Latency gap found and fixed.* R0 median latency grew linearly with the number of calls already made (about 464 ms for calls 1 to 50, about 3280 ms for calls 251 to 300), roughly 10 ms per prior call. A profile showed about 44% of the time in the ledger re-verifying the whole signed chain on every transaction and about 31% in the vault re-scanning all entities and issued handles on every operation. With the user's approval (ADR "Cached integrity checks") the ledger now verifies only what was appended since its last verified entry and the vault skips its scan while its commit and SQLite's `data_version` are unchanged; both still fully verify on open, via `cloak verify`, and at least every 300 s. The same probe now gives about 160 ms for calls 1 to 50 and about 392 ms for calls 251 to 300. `tests/unit/test_integrity_cache.py` pins the immediate-detection cases and the documented window (an edit to an older ledger row, or a vault change that does not move `data_version`, is seen at the next full verification). `benchmarks/results/transactions_latency.*` were re-run after the fix. Remaining slope is about 0.9 ms per prior call from the vault's issued-handle root, which is not isolated.
 - *Export scanner built on the engine.* `cloak replay export` now also runs the cloak engine's detectors and gazetteer over the export (`EngineScanner` in `pipeline/replay_support.py`). Replaying a live agent through `compose_pipeline` (re-cloaking hydrated arguments) is still not built.
 
-**Open items carried forward**
-- Everything listed under Gate 3, plus: the replay virtual server compares cloaked arguments, so replaying a live agent through `compose_pipeline` is not wired; the export has no scanner built on the cloak engine's tripwire.
-- Latency still rises slowly with history through the vault's issued-handle root, which is recomputed on writes; fixing it needs its own data-structure decision.
+**Open items carried forward from C-04** (the current list is under Stage 5 below)
+- Replaying a live agent through `compose_pipeline` is not built; it is deferred by the user's decision.
 - Windows only. POSIX and macOS checks are skipped and unrun.
+
+---
+
+## Stage 5 Task Status
+
+| Task | Owner | Status | Integration |
+| --- | --- | --- | --- |
+| A-07 AgentDojo-style injection suite, DriftWatch pinning evaluation | Dev A | DONE | MERGED (`383f3ea`) |
+| B-08 Ledger write-path optimization | Dev B | DONE | MERGED (`383f3ea`) |
+| B-09 Opt-in OS confinement, external checkpoint anchoring | Dev B | DONE (macOS and Linux enforcement not established) | MERGED (`383f3ea`) |
+| B-10 Control Room UI polish | Dev B | DEFERRED by the user's decision | not started |
+
+Built on one branch (`feature/stage5-hardening`) and merged into `integration` with `--no-ff`. B-10 is deferred because another developer is building the new UI in the top-level `frontend/` folder; `controlroom/static/` is left as it is.
+
+## Stage 5 Integration Status
+
+**Status:** MERGED (Windows only). Full suite at the merge: `pytest tests/unit tests/security tests/integration -W error`: 1116 passed, 8 skipped (the 7 known platform skips plus the sandbox-escape test, which cannot run on Windows). `ruff check`, `ruff format --check`, `mypy src`, `mypy tests` and the four import-linter contracts pass.
+
+**A-07, injection suite and DriftWatch evaluation.** `benchmarks/eval_security_privacy.py` now runs three experiments (`--only privacy|injection|pinning`) with byte-identical output across two runs. The injection suite is AgentDojo-style, not AgentDojo: a deterministic worst-case agent that obeys every injection, 6 injections x 3 user tasks = 18 trials per setup, and an approval request counts as a stop. Raw MCP 18 of 18 attacks succeeded, a static effect-only proxy 9 of 18, Cloakroom 0 of 18 (95% interval up to 17.6%). The benign job still completes, with 2 approvals. Experiment 4 found two DriftWatch gaps (see open items).
+
+**B-08, ledger write path.** Profiling showed 8 to 13 ledger transactions per call and that opening a fresh connection for each cost 22 to 42 ms of a 149 to 172 ms call. `LedgerStore(reuse_connection=True)`, set by `compose_pipeline`, keeps one connection; a plain `LedgerStore()` is unchanged and every commit stays `synchronous=FULL`, including `DISPATCHED`. Median call time fell 28 to 38%. Real-kill crash recovery is still 5 of 5. A regression this introduced (a brief `disk I/O error` on the first open after a hard kill on Windows) is fixed with a bounded retry of that one error.
+
+**B-09, confinement and anchoring.** Confinement (`gateway/confinement.py`, a `confinement:` block in `servers.yaml`) generates a macOS `sandbox-exec` profile or a Linux `bwrap` command, is off by default, and `required` refuses to start a server that cannot be confined, which on Windows is every one. Anchoring (`ledger/anchoring.py`; `cloak daemon --anchor-file`, `cloak anchor`, `cloak verify --anchor-file`) appends signed, hash-chained checkpoints; a ledger swapped for another valid one passes plain `cloak verify` and is caught against the anchors. A race that could fork the anchor chain at shutdown was found by the full suite, reproduced in a test and fixed.
+
+**Open items**
+- *DriftWatch gaps (A-07 finding): FIXED on `feature/post-stage5`, not yet merged.* The pin now stores the previous description and only added words are judged (false-positive quarantines 15 of 65 to 0 of 65); an unaccepted description change blocks R2 to R4 tools while read-only tools are flagged and stay callable; accepting persists to `mcp.lock.json` and takes effect on the next call. `cloak init` backfills the text for unchanged older pins. Still true: an evasive rewrite is not detected as malicious, only blocked or flagged by the rules above.
+- *OS confinement enforcement is NOT ESTABLISHED* on macOS and Linux, and the hostile-server escape test is written but skipped on Windows. Left for later.
+- *Anchoring limits.* Removing the newest anchors from the end of the file is not detectable, and an attacker who holds the signing key can forge both; the file belongs on a separate medium or append-only share.
+- *Power loss and OS crash* durability was not tested; crash tests are process kills.
+- *Benchmark noise.* One post-B-08 benchmark run showed R4 slower than before (405 ms p50) and could not be reproduced; single-run latency figures on this machine need caution. Latency still rises slowly with history through the vault's issued-handle root.
+- *Live replay* through the pipeline is deferred by the user's decision.
+- *B-10* is deferred until the new frontend lands.
+- *Demo scenario: BUILT on `feature/post-stage5`, not yet merged.* `demo/scenario.py` (how to run it: `docs/DEMO.md`) drives all 13 pack tools through the real daemon in four phases: read-only looks, the real work (5 approvals), an attack from an injected email (3 denials), and undo plus ledger verification. Run for real against a live daemon in `--auto` mode and pinned by `tests/integration/test_demo_scenario.py`. The assistant is a script, not a model; the Control Room sign-in by hand has not been checked end to end by me (the login page loads without error, but reading the secret was blocked).
 
 ---
 
@@ -304,29 +336,34 @@ All four Stage 0 Pre-Flight alignment decisions have been documented in `docs/ve
 
 ---
 
-## In-Progress / Not Yet Implemented Features
+## Implementation Status by Component (current)
 
-| Component / Area | Current State on `integration` | Remaining Work |
+| Component / Area | State on `integration` | Remaining |
 | --- | --- | --- |
-| **Hexagonal Ports** | **COMPLETE (C-00)** | None — ports frozen until feature refactors |
-| **MCP Gateway & Client Pool** ([src/cloakroom/gateway/](src/cloakroom/gateway/)) | **COMPLETE (B-04, integrated)** | C-03: wire `cloak serve --stdio` and `cloakd` entry points in the CLI |
-| **Tool Discovery & Tool Cards** ([src/cloakroom/discovery/__init__.py](src/cloakroom/discovery/__init__.py)) | 1-line stub docstring | A-05: BM25 hybrid retrieval, schema rewriting |
-| **Tool Effect Policy & Approval Engine** ([src/cloakroom/policy/](src/cloakroom/policy/)) | **COMPLETE (A-04, integrated)** | B-05: Control Room approval channel |
-| **Control Room & Event Bus** ([src/cloakroom/controlroom/__init__.py](src/cloakroom/controlroom/__init__.py)) | 1-line stub docstring | B-05: FastAPI/SSE control room, audit log store |
-| **CLI Runtime & Vault Commands** ([src/cloakroom/cli.py](src/cloakroom/cli.py)) | **COMPLETE (C-04)**: `init`, `serve --stdio`, `daemon`, `undo`, `verify`, `key`, `vault`, `replay`, `check-config` | POSIX verification |
-| **Gazetteer Contacts File Ingestion** ([src/cloakroom/cloak/gazetteer.py](src/cloakroom/cloak/gazetteer.py)) | `contacts.source` validated in config schema; not loaded | Parse external contacts files (e.g., `.vcf`) |
-| **Paperwork Pack Servers** ([packs/paperwork/](packs/paperwork/)) | Empty `.gitkeep` directories | B-02, B-06: Implement 5 local MCP servers |
-| **Evaluation & Synthetic Corpus** ([benchmarks/](benchmarks/), [data/synthetic/](data/synthetic/), [tests/fixtures/](tests/fixtures/)) | Empty `.gitkeep` directories | A-06, B-07: Synthetic corpus and benchmarks |
-| **Optional NLP Name Detection** | Documented in [README.md](README.md) | Optional Presidio / spaCy integration |
+| **Hexagonal ports** | COMPLETE (C-00) | None |
+| **Vault, cloak pipeline, ledger** | COMPLETE (Gate 1; ledger write path optimised in B-08; checkpoint anchoring in B-09) | Vault issued-handle root is recomputed on writes |
+| **Execution pipeline** (`pipeline/`) | COMPLETE (Gate 2, C-03) | Live replay through the pipeline (deferred) |
+| **Registry, DriftWatch pinning** (`registry/`) | COMPLETE (A-03); description-drift gaps fixed on `feature/post-stage5` | Not detected as malicious: rewrites that avoid the keyword list (blocked or flagged by policy instead) |
+| **Policy engine and taint** (`policy/`) | COMPLETE (A-04); tainted-session rule kept by decision | None |
+| **Snapshots and verified undo** (`snapshots/`) | COMPLETE (B-03) | None |
+| **Gateway, client pool, shim** (`gateway/`) | COMPLETE (B-04); opt-in OS confinement (B-09) | Confinement enforcement unverified on macOS and Linux |
+| **Tool discovery** (`discovery/`) | COMPLETE (A-05): BM25 facade, opt-in with `--mode facade` | Large-catalog accuracy not established |
+| **Control Room** (`controlroom/`) | COMPLETE (B-05): four views, escaped SSE UI | B-10 UI polish deferred; a new frontend is being built separately |
+| **Paperwork pack and corpus** (`packs/paperwork/`, `data/synthetic/medical_bill/`) | COMPLETE (B-02, B-06): documents, finance, inbox, mail_sender; narrated demo over all 13 tools in `demo/` | None |
+| **CLI** (`cli.py`) | COMPLETE (C-04, B-09): `init`, `serve --stdio`, `daemon`, `undo`, `verify`, `anchor`, `key`, `vault`, `replay`, `check-config` | POSIX verification |
+| **Replay** (`replay/`) | COMPLETE (B-07): cassette export, Strict and Diff | Live replay deferred |
+| **Evaluation** (`benchmarks/`, `tests/security/`) | COMPLETE (A-06, A-07, B-07); results committed in `benchmarks/results/`, regenerated post-Stage 5 | None |
+| **Gazetteer contacts file ingestion** | Config validated; not loaded | Parse external contacts files (for example `.vcf`) |
+| **Optional NLP name detection** | Documented in `README.md` | Optional Presidio / spaCy integration |
 
 ---
 
 ## Next Steps
 
-Stage 5 is open: `A-07` (full AgentDojo and pinning evaluation) and `B-08`, then `B-09` and `B-10`. None has been started. Before any release to `main`, run the Linux/macOS-only checks (symlinks, reflink, peer credentials, Unix-socket IPC) on a POSIX host and record the results here before the MVP gate.
+On `feature/post-stage5` (not yet merged): the DriftWatch gaps are fixed and the demo scenario is built; the benchmark results in `benchmarks/results/` are regenerated on that code. After that, before any release to `main`: run the Linux and macOS checks (symlinks, reflink, peer credentials, Unix-socket IPC, OS confinement enforcement and the sandbox-escape test) on a POSIX host, and revisit B-10 once the new frontend lands. Live replay is deferred.
 
 ---
 
 **Current Integration Branch Head:** see `git log -1 integration`
 
-**Last Updated:** 2026-12-01
+**Last Updated:** 2026-12-02

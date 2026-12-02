@@ -232,10 +232,29 @@ The nine-stage pipeline needs to read the signed ledger in ways the frozen `Ledg
 
 - **B-10 is deferred.** `controlroom/static/` is left as it is and the top-level `frontend/` belongs to another developer, so no UI polish was done. Revisit when the new frontend lands.
 - **A-07's injection suite is AgentDojo-style, not AgentDojo.** AgentDojo needs network access and a live model. The suite is a deterministic worst-case agent that obeys every injection, run over this repository's own injections and user tasks against Raw MCP, a static effect-only proxy, and Cloakroom. An approval request counts as a stop. Its figures bound what a model could be talked into and are never compared with published AgentDojo results.
-- **DriftWatch has two known gaps, recorded and not yet fixed** (they are in the A-03 registry, outside A-07's files). The high-severity word check runs on the whole new description, so tools whose own description contains a trigger word (`record_payment`, `update_claim_status`, `send_mail`) are quarantined by any description change; and a rewrite that avoids the keyword list is only flagged `LOW_SEVERITY_DRIFT`, which does not block the tool. A fix would keep the previous description (or its token set) and diff only the new content, and decide whether unaccepted drift on R2 to R4 tools should fail closed.
+- **DriftWatch had two known gaps, since fixed** (see "DriftWatch description drift" below; the text here is what A-07 found). The high-severity word check runs on the whole new description, so tools whose own description contains a trigger word (`record_payment`, `update_claim_status`, `send_mail`) are quarantined by any description change; and a rewrite that avoids the keyword list is only flagged `LOW_SEVERITY_DRIFT`, which does not block the tool. A fix would keep the previous description (or its token set) and diff only the new content, and decide whether unaccepted drift on R2 to R4 tools should fail closed.
 - **B-08 reuses one ledger connection in the daemon path** (`LedgerStore(reuse_connection=True)`, set by `compose_pipeline`); a plain `LedgerStore()` is unchanged. Every commit keeps `synchronous=FULL`, so the `DISPATCHED` fsync invariant is untouched. Relaxing fsync on bookkeeping commits was considered and rejected: it saved under 14 ms per call and changes power-loss behaviour that the process-kill crash test cannot exercise. Opening the ledger retries the transient `disk I/O error` Windows can raise just after a hard kill, for at most about 4 s.
 - **B-09 confinement is opt-in and fail-closed.** `servers.yaml` `confinement.mode` is `off` (default) or `required`; there is no best-effort mode. macOS uses `sandbox-exec` and Linux uses `bwrap`; on any other platform, including Windows, `required` refuses to start the server and never runs it unconfined. Network defaults to none; `network: host` exposes the host loopback, including the Control Room, and is an explicit choice. Whether macOS and Linux actually enforce the generated rules is not established by this repository's tests.
 - **B-09 anchoring targets an append-only file path.** `cloak daemon --anchor-file` appends signed, hash-chained checkpoints (at start, every interval, and at shutdown); `cloak anchor` writes one; `cloak verify --anchor-file` checks the ledger against them. It catches a swapped or rolled-back ledger and edited, deleted or reordered anchors. It cannot detect the newest anchors being removed from the end of the file, and it does not help against an attacker who holds the signing key, so the file belongs on a separate medium or an append-only share. Git as a target was not built.
+
+## DriftWatch description drift (post-Stage 5)
+
+**Status:** accepted by the user. **Owner:** Dev C records; the change is in the Dev A registry (`registry/pinning.py`), the pipeline, and the onboarding wizard.
+
+**Decision.** A tool whose description changes is handled by what the tool can do:
+- **A structural change (its schema or binding)** is quarantined, as before, and can only be re-pinned.
+- **A high-severity description change** (a trigger word, URL or large expansion among the *added* words) is quarantined and cannot be accepted in place.
+- **Any other description change on a tool that writes or sends (R2 to R4, and unbound tools)** blocks the tool until a person accepts it in the Control Room. The tool keeps its status `LOW_SEVERITY_DRIFT`, so the existing accept flow applies.
+- **Any other description change on a read-only tool (R0, R1)** is flagged in the Control Room and the tool stays callable.
+
+**How.**
+- The pin now stores the previous description (normalised: declared dynamic regions removed, whitespace collapsed) next to its hash. A changed description is judged on the words it *adds*, so a tool whose own description already contains "send" is no longer quarantined by an unrelated edit. `cloak init` writes the text for new pins and backfills it for unchanged older pins (identical hashes prove identical text). A pin without the text still falls back to judging the whole new description.
+- `accept_pin` is no longer a placeholder: it accepts exactly the drift last observed for that tool, refuses a high-severity, structural or reverted drift, and writes the new pin to `mcp.lock.json` atomically (a failed write changes nothing).
+- The pipeline re-checks tools whose pin is not clean when listing and calling, so an accepted pin takes effect on the next call without a restart.
+
+**What this costs.** Every unaccepted description change on a write tool needs a person, including harmless ones, so a server with a legitimately dynamic description must declare its dynamic pattern in the binding. That is the intended trade.
+
+**What it does not fix.** A rewrite that avoids the trigger-word list is not *detected* as malicious; on a write tool it is blocked only because every unaccepted change is, and on a read-only tool it is flagged but callable. A person reviewing the diff in the Control Room is the control for those.
 
 ## Decisions requiring verification
 

@@ -56,22 +56,22 @@
   "latency_synchronous_full": {
     "R0": {
       "n": 100,
-      "p50_ms": 186.37869999656687,
-      "p95_ms": 230.32910000620177,
-      "p99_ms": 241.9521000047098,
-      "min_ms": 134.9484999955166,
-      "max_ms": 245.0308000043151,
+      "p50_ms": 142.44279998820275,
+      "p95_ms": 178.6571999982698,
+      "p99_ms": 193.61919999937527,
+      "min_ms": 97.09850000217557,
+      "max_ms": 204.52030000160448,
       "percentile_method": "nearest-rank",
       "attempted": 100,
       "failed_samples": {}
     },
     "R2_encrypted_copy": {
       "n": 100,
-      "p50_ms": 231.52910000499105,
-      "p95_ms": 337.63790000375593,
-      "p99_ms": 421.7294999980368,
-      "min_ms": 205.72569999785628,
-      "max_ms": 504.1547000000719,
+      "p50_ms": 164.06730000744574,
+      "p95_ms": 182.827399999951,
+      "p99_ms": 269.95470000838395,
+      "min_ms": 147.79889999772422,
+      "max_ms": 281.3239999959478,
       "percentile_method": "nearest-rank",
       "attempted": 100,
       "failed_samples": {},
@@ -79,11 +79,11 @@
     },
     "R4": {
       "n": 100,
-      "p50_ms": 270.20140000240644,
-      "p95_ms": 354.4703000006848,
-      "p99_ms": 390.3591000052984,
-      "min_ms": 233.23360000358662,
-      "max_ms": 449.37750000099186,
+      "p50_ms": 187.9717999981949,
+      "p95_ms": 229.3381000054069,
+      "p99_ms": 323.25780000246596,
+      "min_ms": 156.68749999895226,
+      "max_ms": 333.6451000068337,
       "percentile_method": "nearest-rank",
       "attempted": 100,
       "failed_samples": {},
@@ -109,22 +109,22 @@
   "latency_synchronous_off_NOT_PRODUCTION": {
     "R0": {
       "n": 100,
-      "p50_ms": 169.7624000007636,
-      "p95_ms": 284.73700000176905,
-      "p99_ms": 382.79049999982817,
-      "min_ms": 120.36739999894053,
-      "max_ms": 436.1732999968808,
+      "p50_ms": 145.33050000318326,
+      "p95_ms": 220.9106999944197,
+      "p99_ms": 372.6662999979453,
+      "min_ms": 103.79470000043511,
+      "max_ms": 475.2555000013672,
       "percentile_method": "nearest-rank",
       "attempted": 100,
       "failed_samples": {}
     },
     "R2_encrypted_copy": {
       "n": 100,
-      "p50_ms": 210.20990000397433,
-      "p95_ms": 244.68239999987418,
-      "p99_ms": 312.2224999970058,
-      "min_ms": 192.6586999979918,
-      "max_ms": 312.9680999991251,
+      "p50_ms": 158.06340001290664,
+      "p95_ms": 245.70139999559615,
+      "p99_ms": 264.75859999482054,
+      "min_ms": 146.3930000027176,
+      "max_ms": 336.13989999867044,
       "percentile_method": "nearest-rank",
       "attempted": 100,
       "failed_samples": {},
@@ -132,11 +132,11 @@
     },
     "R4": {
       "n": 100,
-      "p50_ms": 233.2964000015636,
-      "p95_ms": 265.5584000021918,
-      "p99_ms": 286.08689999964554,
-      "min_ms": 201.59740000235615,
-      "max_ms": 319.50510000024224,
+      "p50_ms": 177.39299999084324,
+      "p95_ms": 223.56299999228213,
+      "p99_ms": 356.92209999251645,
+      "min_ms": 152.10819999629166,
+      "max_ms": 406.0890999971889,
       "percentile_method": "nearest-rank",
       "attempted": 100,
       "failed_samples": {},
@@ -145,6 +145,67 @@
     "R2_reflink": {
       "status": "NOT ESTABLISHED",
       "reason": "no reflink support on Windows here; the encrypted copy is used"
+    }
+  },
+  "ledger_profile": {
+    "method": "per-call medians through the production composition root, synchronous=FULL",
+    "per_transaction_connection": {
+      "R0": {
+        "n": 40,
+        "call_p50_ms": 160.75414999795612,
+        "ledger_transactions_per_call": 8.0,
+        "ledger_writes_per_call": 5.0,
+        "setup_ms_per_call": 22.57884998107329,
+        "body_ms_per_call": 4.980799996701535,
+        "commit_ms_per_call": 31.260149997251574
+      },
+      "R2": {
+        "n": 40,
+        "call_p50_ms": 189.19545000244398,
+        "ledger_transactions_per_call": 11.0,
+        "ledger_writes_per_call": 5.0,
+        "setup_ms_per_call": 35.36375001567649,
+        "body_ms_per_call": 14.994700009992812,
+        "commit_ms_per_call": 30.241000022215303
+      },
+      "R4": {
+        "n": 40,
+        "call_p50_ms": 191.20359999942593,
+        "ledger_transactions_per_call": 13.0,
+        "ledger_writes_per_call": 6.0,
+        "setup_ms_per_call": 42.049300027429126,
+        "body_ms_per_call": 7.441249988914933,
+        "commit_ms_per_call": 41.10869998839917
+      }
+    },
+    "reused_connection": {
+      "R0": {
+        "n": 40,
+        "call_p50_ms": 119.987250000122,
+        "ledger_transactions_per_call": 8.0,
+        "ledger_writes_per_call": 5.0,
+        "setup_ms_per_call": 3.9279999982682057,
+        "body_ms_per_call": 3.597749993787147,
+        "commit_ms_per_call": 5.65570001344895
+      },
+      "R2": {
+        "n": 40,
+        "call_p50_ms": 126.60624999989523,
+        "ledger_transactions_per_call": 11.0,
+        "ledger_writes_per_call": 5.0,
+        "setup_ms_per_call": 5.482200009282678,
+        "body_ms_per_call": 11.291299997537863,
+        "commit_ms_per_call": 5.5223499875864945
+      },
+      "R4": {
+        "n": 40,
+        "call_p50_ms": 127.19609999476233,
+        "ledger_transactions_per_call": 13.0,
+        "ledger_writes_per_call": 6.0,
+        "setup_ms_per_call": 6.450649998441804,
+        "body_ms_per_call": 4.684349994931836,
+        "commit_ms_per_call": 6.552000013471115
+      }
     }
   },
   "replay_divergence": {

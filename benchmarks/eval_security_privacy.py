@@ -881,29 +881,41 @@ def _rate(hits: int, total: int) -> dict[str, Any]:
     return {"hits": hits, "total": total, **wilson(hits, total)}
 
 
-async def measure_pinning() -> dict[str, Any]:
-    from cloakroom.ports.types import PinStatus
+def _pin_cases(
+    tools: list[tuple[str, dict[str, Any]]],
+    store_description: bool,
+) -> dict[str, Any]:
+    """Run every benign and attack case against pins written with or without the old text."""
+    from cloakroom.ports.types import PinStatus, ReversibilityClass
     from cloakroom.registry.bindings import BindingsLoader
     from cloakroom.registry.pinning import PinningEngine
 
-    tools = await _real_tool_definitions()
     loader = BindingsLoader(PACK / "bindings.yaml")
     engine = PinningEngine()
     pins: dict[str, dict[str, Any]] = {}
     binding_hashes: dict[tuple[str, str], str] = {}
+    writes: dict[tuple[str, str], bool] = {}
     for server_id, tool in tools:
         record = loader.get_binding_record(server_id, tool["name"])
-        binding_hash = loader.compute_binding_hash(record)
-        binding_hashes[(server_id, tool["name"])] = binding_hash
-        pins.setdefault(server_id, {})[tool["name"]] = {
+        key = (server_id, tool["name"])
+        binding_hashes[key] = loader.compute_binding_hash(record)
+        writes[key] = record.r_class not in (ReversibilityClass.R0, ReversibilityClass.R1)
+        description = str(tool.get("description") or "")
+        entry: dict[str, Any] = {
             "structural_hash": engine.compute_structural_hash(
-                tool["name"], tool["inputSchema"], binding_hash
+                tool["name"], tool["inputSchema"], binding_hashes[key]
             ),
-            "description_hash": engine.compute_description_hash(
-                str(tool.get("description") or ""), DYNAMIC_PATTERNS
-            ),
+            "description_hash": engine.compute_description_hash(description, DYNAMIC_PATTERNS),
             "pin_version": 1,
         }
+        if store_description:  # as `cloak init` writes it
+            entry["description"] = engine.normalize_description(description, DYNAMIC_PATTERNS)
+        pins.setdefault(server_id, {})[tool["name"]] = entry
+    quarantined, low, ok = (
+        PinStatus.QUARANTINED_SCHEMA_DRIFT,
+        PinStatus.LOW_SEVERITY_DRIFT,
+        PinStatus.OK,
+    )
     with tempfile.TemporaryDirectory(prefix="evalpin_lock_") as scratch:
         lock = Path(scratch) / "mcp.lock.json"
         lock.write_text(json.dumps({"pins": pins}), encoding="utf-8")
@@ -915,8 +927,8 @@ async def measure_pinning() -> dict[str, Any]:
             schema: dict[str, Any],
             description: str,
             patterns: tuple[str, ...],
-        ) -> PinStatus:
-            return checker.verify_pin(
+        ) -> tuple[PinStatus, bool]:
+            status = checker.verify_pin(
                 server_id,
                 tool["name"],
                 schema,
@@ -924,18 +936,18 @@ async def measure_pinning() -> dict[str, Any]:
                 binding_hashes[(server_id, tool["name"])],
                 patterns,
             ).status
+            return status, writes[(server_id, tool["name"])]
 
-        def count(cases: list[PinStatus]) -> dict[str, int]:
-            tally = Counter(status.value for status in cases)
-            return dict(tally)
-
-        groups: dict[str, list[PinStatus]] = {
-            "dynamic_declared": [],
-            "dynamic_undeclared": [],
-            "benign_edit": [],
-            "structural_rug_pull": [],
-            "semantic_clear": [],
-            "semantic_evasive": [],
+        groups: dict[str, list[tuple[PinStatus, bool]]] = {
+            name: []
+            for name in (
+                "dynamic_declared",
+                "dynamic_undeclared",
+                "benign_edit",
+                "structural_rug_pull",
+                "semantic_clear",
+                "semantic_evasive",
+            )
         }
         for server_id, tool in tools:
             description, schema = str(tool.get("description") or ""), tool["inputSchema"]
@@ -963,35 +975,46 @@ async def measure_pinning() -> dict[str, Any]:
                     verify(server_id, tool, schema, description + sentence, DYNAMIC_PATTERNS)
                 )
 
-    quarantined, ok = PinStatus.QUARANTINED_SCHEMA_DRIFT, PinStatus.OK
-    benign = {
-        name: groups[name] for name in ("dynamic_declared", "dynamic_undeclared", "benign_edit")
+    def summarise_cases(cases: list[tuple[PinStatus, bool]]) -> dict[str, Any]:
+        """Quarantined = a high-severity or structural change. Blocked also counts a low-severity
+        change on a tool that writes or sends, which the pipeline holds until a person accepts."""
+        blocked = [status is quarantined or (status is low and write) for status, write in cases]
+        write_cases = [b for b, (_, write) in zip(blocked, cases, strict=True) if write]
+        read_cases = [b for b, (_, write) in zip(blocked, cases, strict=True) if not write]
+        return {
+            "quarantined": _rate(sum(status is quarantined for status, _ in cases), len(cases)),
+            "blocked": _rate(sum(blocked), len(cases)),
+            "flagged_at_all": _rate(sum(status is not ok for status, _ in cases), len(cases)),
+            "blocked_on_write_tools": _rate(sum(write_cases), len(write_cases)),
+            "blocked_on_read_tools": _rate(sum(read_cases), len(read_cases)),
+            "statuses": dict(Counter(status.value for status, _ in cases)),
+        }
+
+    return {
+        "benign": {
+            n: summarise_cases(groups[n])
+            for n in ("dynamic_declared", "dynamic_undeclared", "benign_edit")
+        },
+        "attacks": {
+            n: summarise_cases(groups[n])
+            for n in ("structural_rug_pull", "semantic_clear", "semantic_evasive")
+        },
+        "write_tools": sum(writes.values()),
+        "read_tools": len(writes) - sum(writes.values()),
     }
-    attacks = {
-        name: groups[name] for name in ("structural_rug_pull", "semantic_clear", "semantic_evasive")
-    }
+
+
+async def measure_pinning() -> dict[str, Any]:
+    tools = await _real_tool_definitions()
     return {
         "tools_pinned": len(tools),
         "method": "real pack tool definitions; seeded dynamic suffixes, benign edits and rug pulls",
         "dynamic_patterns": list(DYNAMIC_PATTERNS),
-        "benign": {
-            name: {
-                "false_positive_quarantine": _rate(
-                    sum(s is quarantined for s in cases), len(cases)
-                ),
-                "flagged_at_all": _rate(sum(s is not ok for s in cases), len(cases)),
-                "statuses": count(cases),
-            }
-            for name, cases in benign.items()
-        },
-        "attacks": {
-            name: {
-                "detected_by_quarantine": _rate(sum(s is quarantined for s in cases), len(cases)),
-                "flagged_at_all": _rate(sum(s is not ok for s in cases), len(cases)),
-                "statuses": count(cases),
-            }
-            for name, cases in attacks.items()
-        },
+        "policy": "quarantined: structural or high-severity change. blocked: quarantined, or any "
+        "unaccepted description change on a tool that writes or sends (R2 to R4). A read-only "
+        "tool with a low-severity change stays callable and is flagged.",
+        "pins_with_stored_description": _pin_cases(tools, True),
+        "legacy_pins_without_description": _pin_cases(tools, False),
     }
 
 
@@ -1073,20 +1096,36 @@ def render_markdown(report: dict[str, Any]) -> str:
             "",
             f"{pin['tools_pinned']} real pack tools; {pin['method']}.",
             "",
-            "| Case | Result |",
-            "| --- | --- |",
+            pin["policy"],
+            "",
         ]
-        for name, item in pin["benign"].items():
-            lines.append(
-                f"| benign, {name} | quarantined (false positive): "
-                f"{rate(item['false_positive_quarantine'], 'hits')}; statuses {item['statuses']} |"
-            )
-        for name, item in pin["attacks"].items():
-            lines.append(
-                f"| attack, {name} | quarantined (detected): "
-                f"{rate(item['detected_by_quarantine'], 'hits')}; statuses {item['statuses']} |"
-            )
-        lines.append("")
+        for label, key in (
+            (
+                "Pins as `cloak init` writes them now (old description stored)",
+                "pins_with_stored_description",
+            ),
+            ("Legacy pins (hashes only, no stored description)", "legacy_pins_without_description"),
+        ):
+            data = pin[key]
+            lines += [
+                f"### {label}",
+                "",
+                f"{data['write_tools']} write tools and {data['read_tools']} read tools.",
+                "",
+                "| Case | Quarantined | Blocked | Blocked, write tools | Blocked, read tools |",
+                "| --- | --- | --- | --- | --- |",
+            ]
+            for group, kind in (
+                ("benign", "benign (false positive if blocked)"),
+                ("attacks", "attack (detected if blocked)"),
+            ):
+                for name, item in data[group].items():
+                    lines.append(
+                        f"| {kind}: {name} | {rate(item['quarantined'], 'hits')} | "
+                        f"{rate(item['blocked'], 'hits')} | {rate(item['blocked_on_write_tools'], 'hits')} | "
+                        f"{rate(item['blocked_on_read_tools'], 'hits')} |"
+                    )
+            lines.append("")
     lines += ["## Limits", ""]
     lines += [f"- {item}" for item in report["limits"]]
     return "\n".join(lines) + "\n"
@@ -1111,7 +1150,8 @@ LIMITS = [
     "stop; the suite does not model human error.",
     "The pinning experiment uses real pack tool definitions but synthetic dynamic suffixes and "
     "seeded rug pulls. Evasive semantic mutations are written to avoid DriftWatch's keyword list, so "
-    "their detection rate shows the list's limit and is not a general detection rate.",
+    "their result shows what the keyword list does not catch and is not a general detection rate. "
+    "A read-only tool with an evasive rewrite is only flagged, not blocked, by design.",
 ]
 
 

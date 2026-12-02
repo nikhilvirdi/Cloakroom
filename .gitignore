@@ -90,3 +90,4 @@ benchmarks/artifacts/
 *.tmp
 *.bak
 *.swp
+.demo/
