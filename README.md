@@ -4,6 +4,8 @@ A local gateway that lets an AI assistant work with your personal files and apps
 
 Built for wHACKiest 2026 under Track 1: Make MCP Matter (Less Magic, More Utility).
 
+> **The final implementation is on the [`feature/claude-code-host`](https://github.com/nikhilvirdi/Cloakroom/tree/feature/claude-code-host) branch.** `main` is protected and does not yet contain it. Check out that branch to run the code, the web UI and both demos described below.
+
 ## Status and verified scope
 
 This is the Core MVP plus a hardening stage (injection suite, ledger write path, checkpoint anchoring, DriftWatch fixes), a web UI, and two demos. It has not been tagged as a release.
