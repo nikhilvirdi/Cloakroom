@@ -26,11 +26,12 @@ for row in rows(finance, "SELECT * FROM payments"):
 
 if not ledger.exists():
     sys.exit("\nNo ledger yet: start the daemon and run the scenario first.")
-print(f"\n== {ledger}  (Cloakroom's signed, append-only ledger; newest first)")
+print(f"\n== {ledger}  (Cloakroom's signed, append-only ledger; latest state per request)")
 for seq, tool, r_class, status in rows(
     ledger,
-    "SELECT seq_no, tool_id, reversibility_class, status FROM wal_entries "
-    "ORDER BY seq_no DESC LIMIT 15",
+    "SELECT w.seq_no, w.tool_id, w.reversibility_class, w.status FROM wal_entries w "
+    "JOIN (SELECT MAX(seq_no) AS s FROM wal_entries GROUP BY request_entry_id) m "
+    "ON w.seq_no = m.s ORDER BY w.seq_no DESC LIMIT 15",
 ):
     print(f"  #{seq:<4} {tool:<30} {r_class:<3} {status}")
 (count,) = rows(ledger, "SELECT COUNT(*) FROM wal_entries")[0]

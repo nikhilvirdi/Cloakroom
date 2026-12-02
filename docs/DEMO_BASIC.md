@@ -63,15 +63,16 @@ daemon.)
 uv run python demo/show_state.py
 ```
 
-Read-only; safe while the daemon runs. Run it three times: before you start, after phase 2, after
-undo. It prints the finance server's own database (`.demo/finance/claims.db`) and the signed ledger
+Read-only; safe while the daemon runs. Run it three times: once the daemon is up but before the scenario
+(the finance database is created when the daemon starts, so it cannot run earlier), after phase 2, and
+after undo. It prints the finance server's own database (`.demo/finance/claims.db`) and the signed ledger
 (`.demo/cloak/ledger.db`).
 
 ## What to do and say, phase by phase
 
 | Phase | What the script does | You do in the UI | Point out |
 | --- | --- | --- | --- |
-| Before | nothing yet | **Activity** is empty; run `show_state.py` | Claim `SUBMITTED`, 2 payments |
+| Before | daemon up, scenario not started | **Activity** is empty; run `show_state.py` | Claim `SUBMITTED`, 2 payments |
 | 1. Look around | 8 read-only calls, each in a clean session | Watch **Activity** fill; open an entry, *Load cloaked payload* | The assistant gets handles like `[ACCT_1]`, never the number |
 | 2. The real work | reads the bill, then 5 changes | **Approvals**: open each card, *Open hydrated preview*, **Approve** (all 5) | Real recipient and body on the card; the R2 vs R4 class; the taint lineage |
 | After 2 | | `show_state.py` again | Claim `DISPUTED`, 3 payments; the new rows in the ledger |

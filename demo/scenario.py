@@ -440,7 +440,8 @@ async def _main(arguments: argparse.Namespace) -> int:
             undo = operator_undo
         else:
             print(
-                f"\nOpen http://127.0.0.1:{arguments.port}/ and sign in with the one-time secret in\n"
+                f"\nOpen http://localhost:{arguments.port}/activity (new web UI, see docs/FRONTEND.md) or\n"
+                f"http://127.0.0.1:{arguments.port}/ (built-in page) and sign in with the one-time secret in\n"
                 f"  {root / 'run' / 'controlroom.secret'}\n"
                 "Then decide each approval card as it appears. Expected: APPROVE the five cards in\n"
                 "phase 2; DENY the three in phase 3 (they come from the injected email)."
