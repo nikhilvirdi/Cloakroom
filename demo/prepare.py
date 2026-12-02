@@ -61,6 +61,12 @@ def main() -> None:
     }
     cfg = DEMO / "config"
     (cfg / "servers.yaml").write_text(yaml.safe_dump({"servers": servers}), encoding="utf-8")
+    write_config_extras(cfg)
+    print(f"Demo profile ready in {DEMO}")
+
+
+def write_config_extras(cfg: Path) -> None:
+    """The privacy policy, gazetteer and timeouts the demo needs on top of the servers."""
     (cfg / "privacy_policy.yaml").write_text(POLICY, encoding="utf-8")
     (cfg / "gazetteer.yaml").write_text(GAZETTEER, encoding="utf-8")
     (cfg / "timeouts.yaml").write_text(
@@ -75,7 +81,7 @@ def main() -> None:
         ),
         encoding="utf-8",
     )
-    print(f"Demo profile ready in {DEMO}")
 
 
-main()
+if __name__ == "__main__":
+    main()
