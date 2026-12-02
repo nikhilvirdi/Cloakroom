@@ -1,88 +1,69 @@
-"""Observability: every metric comes from real requests, and nothing is counted by hand."""
+"""Test structured stderr logging and idempotent configuration."""
 
-from __future__ import annotations
-
+import json
+import logging
+import sys
+from datetime import datetime, timedelta
 from pathlib import Path
+from uuid import UUID
 
 import pytest
-from test_controlroom import client, make_rig
 
-from cloakroom.controlroom.observability import MetricsRecorder
-
-
-def test_recorder_summarises_only_what_it_was_given() -> None:
-    now = [10_000.0]
-    recorder = MetricsRecorder(clock=lambda: now[0])
-    empty = recorder.snapshot()
-    assert empty["requests_per_minute"] == 0 and empty["total_requests"] == 0
-    assert empty["error_rate_percent"] == 0.0 and empty["p95_latency_ms"] == 0.0
-
-    for ms in (10.0, 20.0, 30.0, 40.0):
-        recorder.record("GET", "/api/timeline", 200, ms, "a|ua")
-    recorder.record("POST", "/api/undo", 500, 100.0, "b|ua")
-
-    snap = recorder.snapshot()
-    assert snap["requests_per_minute"] == 5 and snap["total_requests"] == 5
-    assert snap["failed_requests"] == 1 and snap["server_errors"] == 1
-    assert snap["error_rate_percent"] == 20.0
-    assert snap["avg_latency_ms"] == 40.0 and snap["p95_latency_ms"] == 100.0
-    assert snap["active_devices"] == 2
-    assert snap["recent"][0]["path"] == "/api/undo" and snap["series"][-1]["requests"] == 5
-
-    now[0] += 120  # two minutes later nothing is "per minute" any more, the total remains
-    later = recorder.snapshot()
-    assert later["requests_per_minute"] == 0 and later["total_requests"] == 5
-    assert later["failed_requests"] == 1, "still inside the 5-minute window"
-    now[0] += 400
-    assert (
-        recorder.snapshot()["failed_requests"] == 0 and recorder.snapshot()["active_devices"] == 0
-    )
+from cloakroom.cli import main
+from cloakroom.observability import Event, LogLevel, configure_logging, log_event
 
 
-@pytest.mark.asyncio
-async def test_real_requests_show_up_in_metrics_and_the_dashboard_does_not_count_itself(
-    tmp_path: Path,
+def test_reconfigure_levels_without_duplicate_handlers(
+    application_logger: logging.Logger, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    rig = make_rig(tmp_path)
-    async with client(rig) as http:
-        before = (await http.get("/api/metrics")).json()
-        assert before["total_requests"] == 1, "only the login so far"
+    logger = configure_logging(LogLevel.ERROR)
+    assert logger is application_logger
+    handler = logger.handlers[0]
+    log_event(logger, LogLevel.INFO, Event.CONFIGURATION_VALIDATED)
+    assert configure_logging(LogLevel.INFO) is logger
+    event_id = UUID(int=42)
+    log_event(logger, LogLevel.INFO, Event.CONFIGURATION_VALIDATED, event_id=event_id)
 
-        assert (await http.get("/api/timeline")).status_code == 200
-        assert (await http.get("/api/approvals")).status_code == 200
-        assert (await http.get("/api/does-not-exist")).status_code == 404
-        assert (await http.get("/observability")).status_code == 200  # the page is not counted
-
-        snap = (await http.get("/api/metrics")).json()
-        assert snap["total_requests"] == 4
-        assert snap["failed_requests"] == 1
-        assert snap["error_rate_percent"] == 25.0
-        assert snap["requests_per_minute"] == 4
-        assert snap["active_devices"] == 1
-        assert snap["avg_latency_ms"] > 0 and snap["p95_latency_ms"] >= snap["avg_latency_ms"] / 4
-        paths = [r["path"] for r in snap["recent"]]
-        assert paths[:3] == ["/api/does-not-exist", "/api/approvals", "/api/timeline"]
-        assert "/api/metrics" not in paths and "/observability" not in paths
-
-
-@pytest.mark.asyncio
-async def test_refused_and_unauthenticated_requests_are_counted_as_failures(tmp_path: Path) -> None:
-    rig = make_rig(tmp_path)
-    async with client(rig, signed_in=False) as http:
-        assert (await http.get("/api/timeline")).status_code == 401
-        wrong_host = await http.get("/api/timeline", headers={"Host": "evil.example:8765"})
-        assert wrong_host.status_code == 403
-    assert rig.app.state.metrics.snapshot()["failed_requests"] == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert logger.handlers == [handler]
+    assert not logger.propagate
+    assert len(captured.err.splitlines()) == 1
+    entry = json.loads(captured.err)
+    assert datetime.fromisoformat(entry.pop("timestamp")).utcoffset() == timedelta(0)
+    assert entry == {
+        "severity": "INFO",
+        "logger": "cloakroom",
+        "event": "configuration.validated",
+        "event_id": str(event_id),
+    }
 
 
-@pytest.mark.asyncio
-async def test_metrics_need_a_session_but_the_page_shell_carries_no_data(tmp_path: Path) -> None:
-    rig = make_rig(tmp_path)
-    async with client(rig, signed_in=False) as http:
-        assert (await http.get("/api/metrics")).status_code == 401
-        for path in ("/observability", "/observability.js", "/observability.css"):
-            reply = await http.get(path)
-            assert reply.status_code == 200
-            assert "script-src 'self'" in reply.headers["content-security-policy"]
-        page = (await http.get("/observability")).text
-        assert "<script>" not in page, "the script is served as a file, as the CSP requires"
+@pytest.mark.parametrize("failure_at", ["write", "flush", "absent"])
+def test_unavailable_stderr_does_not_expose_diagnostics_or_change_exit_status(
+    application_logger: logging.Logger,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    failure_at: str,
+) -> None:
+    class UnavailableStderr:
+        def write(self, value: str) -> int:
+            if failure_at == "write":
+                raise BrokenPipeError("synthetic-private-device")
+            return len(value)
+
+        def flush(self) -> None:
+            raise ValueError("synthetic-private-closed-stream")
+
+    with monkeypatch.context() as context:
+        context.setattr(sys, "stderr", None if failure_at == "absent" else UnavailableStderr())
+        configure_logging(LogLevel.ERROR)
+        application_logger.error("synthetic-private-message")
+        assert main(["check-config", "--config-dir", str(tmp_path / "synthetic-private-dir")]) == 1
+        with pytest.raises(SystemExit) as failure:
+            main(["--synthetic-private-argument"])
+        assert failure.value.code == 2
+    capture = capsys.readouterr()
+    assert not capture.out
+    assert not capture.err
