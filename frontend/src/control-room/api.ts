@@ -16,6 +16,12 @@ export const REVERSIBILITY_CLASSES = ['R0', 'R1', 'R2', 'R3', 'R4'] as const;
 const SINKS = ['LOCAL_CLOSED', 'LOCAL_DEVICE', 'OPEN_WORLD', 'EXTERNAL_RECIPIENT'] as const;
 const INTEGRITIES = ['UNTRUSTED', 'LOCAL_VERIFIED', 'TRUSTED_USER'] as const;
 const PIN_STATES = ['OK', 'LOW_SEVERITY_DRIFT', 'QUARANTINED_SCHEMA_DRIFT'] as const;
+const UNDO_STATUSES = [
+  'COMPENSATED',
+  'NOTHING_TO_UNDO',
+  'CONFLICT_STALE_STATE',
+  'COMPENSATION_FAILED',
+] as const;
 
 export type WalStatus = (typeof WAL_STATUSES)[number];
 
@@ -47,6 +53,10 @@ function string(value: unknown) {
 
 function count(value: unknown) {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : invalid();
+}
+
+function amount(value: unknown) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : invalid();
 }
 
 function flag(value: unknown) {
@@ -136,6 +146,49 @@ function decodePayload(input: unknown) {
   };
 }
 
+function decodeUndo(input: unknown) {
+  const result = object(input);
+  return {
+    status: member(result.status, UNDO_STATUSES),
+    restored: result.restored === undefined ? 0 : count(result.restored),
+    diff: result.diff === undefined ? '' : string(result.diff),
+  };
+}
+
+function decodeMetrics(input: unknown) {
+  const data = object(input);
+  return {
+    requestsPerMinute: count(data.requests_per_minute),
+    totalRequests: count(data.total_requests),
+    failedRequests: count(data.failed_requests),
+    serverErrors: count(data.server_errors),
+    errorRate: amount(data.error_rate_percent),
+    averageLatency: amount(data.avg_latency_ms),
+    p95Latency: amount(data.p95_latency_ms),
+    activeDevices: count(data.active_devices),
+    windowSeconds: count(data.window_seconds),
+    uptimeSeconds: count(data.uptime_seconds),
+    series: array(data.series, (input) => {
+      const bucket = object(input);
+      return {
+        minute: string(bucket.minute),
+        requests: count(bucket.requests),
+        errors: count(bucket.errors),
+      };
+    }),
+    recent: array(data.recent, (input) => {
+      const request = object(input);
+      return {
+        time: string(request.time),
+        method: string(request.method),
+        path: string(request.path),
+        status: count(request.status),
+        ms: amount(request.ms),
+      };
+    }),
+  };
+}
+
 function decodeApprovals(input: unknown, entry: TimelineEntry) {
   // The timeline exposes a WAL row ID. Approval cards expose the original request ID.
   return array(object(input).cards, object)
@@ -193,6 +246,8 @@ export type PinsView = ReturnType<typeof decodePins>;
 export type PinDrift = PinsView['drifts'][number];
 export type GrantScope = 'single_action' | 'destination' | 'source';
 export type GrantRequest = { scope: GrantScope; target: string; seconds: number };
+export type UndoResult = ReturnType<typeof decodeUndo>;
+export type MetricsView = ReturnType<typeof decodeMetrics>;
 export type ApprovalContext = ReturnType<typeof decodeApprovals>[number];
 export type PendingApproval = ReturnType<typeof decodeApprovalCard>;
 export type ApprovalReview = { approval: PendingApproval; preview: string };
@@ -315,6 +370,14 @@ export class ControlRoomClient {
       ttl_seconds: grant.seconds,
     });
     return string(object(data).grant_id);
+  }
+
+  async undo(transaction: string, signal: AbortSignal) {
+    return decodeUndo(await this.#request('undo', signal, { tx_id: transaction }));
+  }
+
+  async metrics(signal: AbortSignal) {
+    return decodeMetrics(await this.#request('metrics', signal));
   }
 
   async pins(signal: AbortSignal) {

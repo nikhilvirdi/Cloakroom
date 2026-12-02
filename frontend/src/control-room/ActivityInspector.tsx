@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ApprovalContext, PayloadView, TaintSession, TimelineEntry } from './api';
+import type { ApprovalContext, PayloadView, TaintSession, TimelineEntry, UndoResult } from './api';
 import { useControlRoom } from './connection';
 
 import { CHECKPOINTS, formatCode, sinkLabel, STATES } from './activityLabels';
@@ -200,6 +200,129 @@ function EntryPayload({
   );
 }
 
+function EntryUndo({ entry, onUndone }: { entry: TimelineEntry; onUndone: () => void }) {
+  const { client } = useControlRoom();
+  const request = useRef<AbortController>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [result, setResult] = useState<UndoResult | null>(null);
+
+  useEffect(() => () => request.current?.abort(), []);
+
+  async function undo() {
+    if (request.current) return;
+    const operation = new AbortController();
+    request.current = operation;
+    setBusy(true);
+    setError('');
+    try {
+      const outcome = await client.undo(
+        entry.transaction,
+        AbortSignal.any([operation.signal, AbortSignal.timeout(30000)]),
+      );
+      if (operation.signal.aborted) return;
+      setResult(outcome);
+      setConfirming(false);
+      onUndone();
+    } catch {
+      if (!operation.signal.aborted) {
+        setError(
+          'The undo outcome could not be confirmed. Check the refreshed ledger before retrying.',
+        );
+        onUndone();
+      }
+    } finally {
+      request.current = null;
+      if (!operation.signal.aborted) setBusy(false);
+    }
+  }
+
+  const done = result?.status === 'COMPENSATED' || result?.status === 'NOTHING_TO_UNDO';
+
+  return (
+    <section className="cr-inspector-section">
+      <h3>Undo</h3>
+      <p className="cr-small">
+        Restores every committed, snapshot-backed change in this transaction from its saved
+        snapshot, newest first. Kernel checks each snapshot first and never overwrites a later edit.
+        A sent email cannot be unsent.
+      </p>
+      <div className="cr-inspector-actions">
+        {confirming ? (
+          <>
+            <button
+              className="cr-button cr-primary"
+              type="button"
+              disabled={busy}
+              onClick={() => void undo()}
+            >
+              {busy ? 'Undoing…' : 'Confirm undo'}
+            </button>
+            <button
+              className="cr-button"
+              type="button"
+              disabled={busy}
+              onClick={() => setConfirming(false)}
+            >
+              Cancel
+            </button>
+          </>
+        ) : (
+          <button
+            className="cr-button"
+            type="button"
+            disabled={busy || done}
+            onClick={() => {
+              setResult(null);
+              setError('');
+              setConfirming(true);
+            }}
+          >
+            Undo transaction
+          </button>
+        )}
+      </div>
+      {error ? (
+        <p role="alert" className="cr-error">
+          {error}
+        </p>
+      ) : null}
+      {result ? (
+        <div className="cr-expand" role="status">
+          {result.status === 'COMPENSATED' ? (
+            <p className="cr-small">
+              Undone. Restored {result.restored} record{result.restored === 1 ? '' : 's'} and
+              verified each one.
+            </p>
+          ) : null}
+          {result.status === 'NOTHING_TO_UNDO' ? (
+            <p className="cr-small">Nothing left to undo in this transaction.</p>
+          ) : null}
+          {result.status === 'CONFLICT_STALE_STATE' ? (
+            <>
+              <p className="cr-notice">
+                Undo stopped. The files changed after this request, so nothing was restored.
+              </p>
+              {result.diff ? (
+                <pre className="cr-code" tabIndex={0} aria-label="Conflicting changes">
+                  {result.diff}
+                </pre>
+              ) : null}
+            </>
+          ) : null}
+          {result.status === 'COMPENSATION_FAILED' ? (
+            <p className="cr-error" role="alert">
+              Undo failed after restoring {result.restored} record{result.restored === 1 ? '' : 's'}
+              . Check the ledger before retrying.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 function Lineage({ title, ids }: { title: string; ids: string[] }) {
   return (
     <div className="cr-lineage">
@@ -222,11 +345,13 @@ function Lineage({ title, ids }: { title: string; ids: string[] }) {
 export function ActivityInspector({
   entry,
   onCheckpoint,
+  onUndone,
   session,
   stale,
 }: {
   entry: TimelineEntry | undefined;
   onCheckpoint: (entry: TimelineEntry) => void;
+  onUndone: () => void;
   session: TaintSession | undefined;
   stale: boolean;
 }) {
@@ -319,6 +444,9 @@ export function ActivityInspector({
           </details>
         ) : null}
       </section>
+      {entry.undoable && !stale ? (
+        <EntryUndo key={entry.id} entry={entry} onUndone={onUndone} />
+      ) : null}
       {stale ? (
         <p className="cr-small">Refresh the ledger before opening protected details.</p>
       ) : (

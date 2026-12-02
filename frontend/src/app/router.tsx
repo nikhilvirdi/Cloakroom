@@ -3,7 +3,12 @@ import { NotFoundPage } from '@/pages/NotFoundPage';
 import { HomePage } from '@/pages/HomePage';
 import { ControlRoomLayout } from '@/control-room/ControlRoomLayout';
 import { ApprovalsPage } from '@/control-room/ApprovalsPage';
-import { APPROVALS_PATH, CONTROL_ROOM_PATH, SECURITY_PATH } from '@/config/links';
+import {
+  APPROVALS_PATH,
+  CONTROL_ROOM_PATH,
+  OBSERVABILITY_PATH,
+  SECURITY_PATH,
+} from '@/config/links';
 import { LegacyControlRoomRedirect } from './LegacyControlRoomRedirect';
 
 const openingWorkspace = (
@@ -28,6 +33,13 @@ export const router = createBrowserRouter([
         hydrateFallbackElement: openingWorkspace,
       },
       { path: APPROVALS_PATH, element: <ApprovalsPage /> },
+      {
+        path: OBSERVABILITY_PATH,
+        lazy: async () => ({
+          Component: (await import('@/control-room/ObservabilityPage')).ObservabilityPage,
+        }),
+        hydrateFallbackElement: openingWorkspace,
+      },
       {
         path: SECURITY_PATH,
         lazy: async () => ({ Component: (await import('@/control-room/SecurityPage')).default }),

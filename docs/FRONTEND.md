@@ -44,11 +44,26 @@ approval cards carry real reason codes, taint lineage and the email's destinatio
 - **Local view:** the daemon did not wire a reveal provider, so "Reveal local values" had nothing to
   show. It now does (`PipelineDecloaker`, see `docs/DECISIONS.md`): 14 handles on the hospital bill
   were revealed and 0 withheld.
-- **Undo:** the new UI has no undo control (it only labels entries "Undo eligible"). Undo works from
-  the built-in page at `http://127.0.0.1:8765/` (Timeline & undo), and was checked: the claim, the
-  payments, the note and the discharge summary were restored. Undo after `archive_document` restores
-  the original but leaves the archived copy in `archive/`.
-- **Metrics:** the UI shows no metrics page. `http://localhost:8765/observability` is the UI's 404;
-  the stand-in dashboard is at `http://127.0.0.1:8765/observability`.
+- **Undo:** added to the Activity inspector (see below). Undo after `archive_document` restores the
+  original but leaves the archived copy in `archive/`.
+- **Metrics:** added as the Observability page (see below). The backend's own stand-in page is still at
+  `http://127.0.0.1:8765/observability`.
+
+## Undo and Observability in the UI
+
+Both were added to the frontend only (no backend change), reusing the Control Room's existing classes.
+
+- **Undo.** Select a ledger entry that is labelled snapshot-backed; the inspector shows an Undo section
+  with *Undo transaction*, then *Confirm undo* / *Cancel*. It calls `POST /api/undo` for the entry's
+  transaction, which restores every committed R2 change in it, verified, newest first. The result is
+  shown in place: restored count, nothing left to undo, a conflict with the diff (nothing is restored
+  when a file changed after the request), or a failure. Checked against the real daemon: with a note
+  edited by hand after the request the undo stopped with the conflict diff and changed nothing; after
+  the edit was reverted, undo restored 4 records and the claim, payments, note and discharge summary
+  were back.
+- **Observability.** A fourth Control Room tab at `/observability` polls `GET /api/metrics` every 2
+  seconds and shows requests per minute, failed requests and error rate, average and P95 latency,
+  active devices, a 10-minute per-minute chart and the latest requests. Checked against the real
+  daemon on desktop and a 375 px viewport.
 
 Not checked: Claude Desktop or Cursor, and macOS or Linux (out of scope for now).

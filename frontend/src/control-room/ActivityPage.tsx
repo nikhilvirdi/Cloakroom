@@ -334,6 +334,7 @@ function ActivityWorkspace() {
                 })
               }
               entry={selected}
+              onUndone={data.refresh}
               session={data.taintStale ? undefined : selectedSession}
               stale={data.ledgerStale}
             />
