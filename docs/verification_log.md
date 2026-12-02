@@ -92,3 +92,4 @@
 - Each verification task records: Date, Status, Evidence, Pass/Fail criteria
 - Alignment decisions are immutable after gate closure
 - Empirical measurements updated with actual benchmark results
+- Verified wHACKiest hook demo
