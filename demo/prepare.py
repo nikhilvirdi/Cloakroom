@@ -76,7 +76,15 @@ def write_config_extras(cfg: Path) -> None:
                     "host_wait_seconds": 1,
                     "approval_ttl_seconds": 3600,
                     "downstream_timeout_seconds": 30,
-                }
+                },
+                # A real model waits on the call while a person decides in the Control Room.
+                "hosts": {
+                    "claude-code": {
+                        "host_wait_seconds": 120,
+                        "approval_ttl_seconds": 3600,
+                        "downstream_timeout_seconds": 30,
+                    }
+                },
             }
         ),
         encoding="utf-8",

@@ -88,6 +88,26 @@ def main() -> int:
     document["servers"]["finance"]["snapshot_root"] = str(DEMO / "finance")
     servers_file.write_text(yaml.safe_dump(document), encoding="utf-8")
     prepare.write_config_extras(DEMO / "config")
+    # For Claude Code: the one entry a host would hold after init, as a file to pass to --mcp-config.
+    claude_code = {
+        "mcpServers": {
+            "cloakroom": {
+                "type": "stdio",
+                "command": py,
+                "args": [
+                    "-m",
+                    "cloakroom",
+                    "serve",
+                    "--stdio",
+                    "--host",
+                    "claude-code",
+                    "--root",
+                    str(DEMO / "cloak"),
+                ],
+            }
+        }
+    }
+    (DEMO / "claude-code.mcp.json").write_text(json.dumps(claude_code, indent=2), encoding="utf-8")
     print(f"\nDemo profile ready in {DEMO} (built with cloak init)")
     return 0
 

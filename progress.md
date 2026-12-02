@@ -364,6 +364,8 @@ On `feature/post-stage5` (not yet merged): the DriftWatch gaps are fixed and the
 
 Demo rehearsal (2026-12-02, Windows): `cloak init` on a host file naming the four pack servers pins all 13 tools and writes `servers.yaml`, the lock and the bindings; `demo/prepare_via_init.py` adds what init does not write, then the real `cloak daemon`, `demo/scenario.py --auto` (13 of 13 tools, 4 records undone, ledger verified), `cloak verify` and `demo/tamper.py` all ran clean. Gap found: `cloak init` does not write `snapshot_root` for servers with R2 tools, so their writes are blocked until it is added by hand; fixing the wizard is a product change and is not done.
 
+Claude Code as a host (branch `feature/claude-code-host`, not merged): `cloak init --host claude-code`, a `claude-code` timeout profile and `.demo/claude-code.mcp.json`; three real `claude -p` runs worked end to end through the gateway, and real Claude resisted all injections itself. See `docs/CLAUDE_CODE.md`.
+
 Frontend merged into `integration` (from branch `merge/frontend-into-integration`): `frontend/` from the `frontend` branch, with no frontend code changed; the one backend change is the operator local-view reveal provider (`PipelineDecloaker`, ADR in `docs/DECISIONS.md`). The new UI also has an Undo action in the Activity inspector and an Observability tab (frontend only, no backend change; checked against the real daemon). See `docs/FRONTEND.md`.
 
 Hackathon brownie challenge 3 (observability): `src/cloakroom/controlroom/observability.py` records real requests and serves `GET /api/metrics` plus a stand-in `/observability` page; see `docs/OBSERVABILITY.md`. On branch `feature/observability`, not merged; not yet wired into the new frontend.
