@@ -1,0 +1,183 @@
+.policy-barrier {
+  --packet-stop: calc(50% - 4px);
+  --packet-exit: 94%;
+  --packet-play-state: paused;
+}
+
+.policy-barrier[data-motion-running='true'] {
+  --packet-play-state: running;
+}
+
+.policy-packet {
+  position: absolute;
+  inset: 0;
+  animation-fill-mode: both;
+  animation-play-state: var(--packet-play-state);
+}
+
+.policy-packet::before {
+  position: absolute;
+  top: -3px;
+  left: -3px;
+  width: 6px;
+  height: 6px;
+  background: #fff;
+  content: '';
+}
+
+.policy-packet--allow {
+  animation-name: policy-pass;
+  animation-duration: 1450ms;
+  animation-timing-function: cubic-bezier(0.45, 0, 0.4, 1);
+}
+
+.policy-packet--approaching {
+  animation-name: policy-approach;
+  animation-delay: 340ms;
+  animation-duration: 1160ms;
+  animation-timing-function: cubic-bezier(0.35, 0, 0.25, 1);
+}
+
+.policy-packet--waiting {
+  transform: translateX(var(--packet-stop));
+}
+
+.policy-packet--approved {
+  animation-name: policy-release;
+  animation-duration: 780ms;
+  animation-timing-function: cubic-bezier(0.35, 0, 0.25, 1);
+}
+
+.policy-packet--hard-deny {
+  animation-name: policy-impact;
+  animation-delay: 740ms;
+  animation-duration: 1600ms;
+  animation-timing-function: ease-out;
+}
+
+.policy-packet--denied {
+  animation-name: policy-reject;
+  animation-duration: 420ms;
+  animation-timing-function: ease-out;
+}
+
+.policy-fragments {
+  position: absolute;
+  top: -11px;
+  right: calc(50% + 2px);
+  color: #d4d4d8;
+  transform-origin: right center;
+  animation: policy-dissolve 720ms ease-out both;
+  animation-play-state: var(--packet-play-state);
+}
+
+.policy-fragments--hard-deny {
+  animation-delay: 1700ms;
+}
+
+@keyframes policy-pass {
+  from {
+    opacity: 0;
+    transform: translateX(6%);
+  }
+  15% {
+    opacity: 1;
+  }
+  to {
+    opacity: 1;
+    transform: translateX(var(--packet-exit));
+  }
+}
+
+@keyframes policy-approach {
+  from {
+    opacity: 0;
+    transform: translateX(6%);
+  }
+  18% {
+    opacity: 1;
+  }
+  to {
+    opacity: 1;
+    transform: translateX(var(--packet-stop));
+  }
+}
+
+@keyframes policy-release {
+  from {
+    transform: translateX(var(--packet-stop));
+  }
+  to {
+    transform: translateX(var(--packet-exit));
+  }
+}
+
+@keyframes policy-impact {
+  from {
+    opacity: 0;
+    transform: translateX(6%);
+  }
+  14% {
+    opacity: 1;
+  }
+  60% {
+    opacity: 1;
+    transform: translateX(var(--packet-stop));
+  }
+  82%,
+  to {
+    opacity: 0;
+    transform: translateX(calc(50% - 10px));
+  }
+}
+
+@keyframes policy-reject {
+  from {
+    opacity: 1;
+    transform: translateX(var(--packet-stop));
+  }
+  to {
+    opacity: 0;
+    transform: translateX(calc(50% - 10px));
+  }
+}
+
+@keyframes policy-dissolve {
+  from {
+    opacity: 0;
+    transform: scale(0.25);
+  }
+  12% {
+    opacity: 0.8;
+  }
+  to {
+    opacity: 0;
+    transform: translateX(-8px) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .policy-packet,
+  .policy-fragments {
+    animation: none;
+  }
+
+  .policy-packet--allow,
+  .policy-packet--approved {
+    transform: translateX(var(--packet-exit));
+  }
+
+  .policy-packet--approaching {
+    transform: translateX(var(--packet-stop));
+  }
+
+  .policy-packet--hard-deny,
+  .policy-packet--denied {
+    visibility: hidden;
+  }
+
+  .policy-fragments {
+    opacity: 0.55;
+    transform: scale(0.65);
+  }
+}

@@ -1,0 +1,111 @@
+.cr-approval-runtime {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.cr-approval-row {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.cr-approval-row-state,
+.cr-approval-batch li > div {
+  display: grid;
+  gap: 3px;
+}
+
+.cr-approval-row-state small,
+.cr-approval-batch small {
+  color: var(--cr-subtle);
+  font-size: 11px;
+}
+
+.cr-approval-row-state {
+  white-space: normal;
+}
+
+.cr-approval-stages {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.cr-approval-link {
+  color: var(--cr-accent);
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.cr-approval-values {
+  margin-top: 4px;
+  color: #d4d4d8;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.cr-approval-warning,
+.cr-approval-warnings {
+  color: #fcd34d;
+}
+
+.cr-approval-warnings {
+  display: grid;
+  gap: 4px;
+  margin-top: 9px;
+  font-size: 12px;
+}
+
+.cr-approval-code {
+  margin-top: 6px;
+  max-height: 250px;
+}
+
+.cr-payload-key {
+  color: var(--cr-accent);
+}
+
+.cr-approval-decisions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cr-approval-batch {
+  margin-top: 24px;
+  padding: 14px;
+  background: rgb(255 255 255 / 3%);
+}
+
+.cr-approval-batch ul {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.cr-approval-batch li {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 12px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.cr-approval-batch li > div {
+  min-width: 0;
+}
+
+.cr-approval-batch small.cr-approval-warning {
+  color: #fcd34d;
+}
+
+@media (min-width: 600px) {
+  .cr-filters.cr-approval-filters {
+    grid-template-columns: minmax(0, 1.2fr) repeat(2, minmax(0, 1fr));
+  }
+
+  .cr-feed-row.cr-approval-row {
+    grid-template-columns: minmax(0, 1fr) minmax(128px, auto);
+  }
+
+  .cr-approval-row-state {
+    text-align: right;
+  }
+}
