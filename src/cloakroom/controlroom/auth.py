@@ -72,7 +72,7 @@ class Authenticator:
     """One-time bootstrap exchange and in-memory sessions."""
 
     clock: Callable[[], float] = time.monotonic
-    secret_ttl_seconds: float = 600.0
+    secret_ttl_seconds: float = 3600.0
     session_ttl_seconds: float = 8 * 3600.0
     idle_ttl_seconds: float = 30 * 60.0
     max_failures: int = 5

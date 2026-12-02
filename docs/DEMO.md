@@ -58,7 +58,7 @@ person decides it.
 **Sign in to the Control Room** at `http://127.0.0.1:8765/` (the built-in page; for the new web UI see `docs/FRONTEND.md` and use `http://localhost:8765/`). Type that address into the browser's
 address bar yourself (opening it from a link or another page is refused as a cross-site request),
 then paste the single line from `.demo\cloak\run\controlroom.secret`. The secret works once and
-expires after ten minutes, so sign in just before you start the scenario.
+expires after one hour, so sign in just before you start the scenario.
 
 To watch it run without clicking, use `--auto`: the script then plays the operator through the
 Control Room's own HTTP API. It consumes the login secret, so in that mode you cannot also sign in
