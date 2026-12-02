@@ -36,6 +36,19 @@ session, the activity timeline, the pending-approval queue (open preview, approv
 decision), live event stream, taint sessions and the pin-drift view. All matched the backend with no
 change on either side. The Stage 5 changes did not alter any Control Room response shape.
 
-Not checked: Claude Desktop or Cursor, the undo and local-view (`/api/decloak` with local values)
-flows in the browser, and anything on macOS or Linux. The UI does not yet show the metrics from
-`GET /api/metrics` (see `docs/OBSERVABILITY.md`).
+Then re-checked against the real daemon on the demo profile (`demo/scenario.py` playing the
+assistant, approvals decided in the Control Room): the activity list shows all 13 pack tools, the
+approval cards carry real reason codes, taint lineage and the email's destination, and
+`GET /api/metrics` reports the real requests, including the undo, through the UI's own origin.
+
+- **Local view:** the daemon did not wire a reveal provider, so "Reveal local values" had nothing to
+  show. It now does (`PipelineDecloaker`, see `docs/DECISIONS.md`): 14 handles on the hospital bill
+  were revealed and 0 withheld.
+- **Undo:** the new UI has no undo control (it only labels entries "Undo eligible"). Undo works from
+  the built-in page at `http://127.0.0.1:8765/` (Timeline & undo), and was checked: the claim, the
+  payments, the note and the discharge summary were restored. Undo after `archive_document` restores
+  the original but leaves the archived copy in `archive/`.
+- **Metrics:** the UI shows no metrics page. `http://localhost:8765/observability` is the UI's 404;
+  the stand-in dashboard is at `http://127.0.0.1:8765/observability`.
+
+Not checked: Claude Desktop or Cursor, and macOS or Linux (out of scope for now).

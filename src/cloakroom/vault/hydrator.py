@@ -247,6 +247,34 @@ def restore_local(
     return restored
 
 
+def restore_issued(storage: VaultStorage, session_id: str, token: str) -> str | None:
+    """The value behind one handle that was issued to ``session_id``, for the operator's own view.
+
+    This is the same session-scoped read the hydrator uses for review and dispatch, so a handle the
+    session was never issued, a stale one, and a ``SECRET`` all give ``None``. Exact-canonical values
+    are included, which the unscoped ``restore_local`` deliberately never returns.
+    """
+    strings: dict[str, tuple[_Occurrence, ...]] = {}
+    tokens: dict[tuple[Entity, int], str] = {}
+    try:
+        parsed = parse_lossless_json(canonical_object({"v": token}))
+        if _collect(parsed, strings, tokens) != 1 or any(e == "SECRET" for e, _ in tokens):
+            return None
+        (only,) = strings[token]
+        if (only.start, only.end) != (0, len(token)):
+            return None  # one whole handle, not text that happens to contain one
+        with storage._restore_snapshot(tokens, session_id=session_id) as (_, values):
+            if values is None:
+                return None
+            restored = _Restoration(values, strings).replace(parsed)
+    except (GatewayError, PolicyError, VaultError, _InvalidPlaceholder):
+        return None
+    value = cast(dict[str, object], restored)["v"]
+    if type(value) is str:
+        return value
+    return render_lossless_json(value).decode("ascii")  # a number or flag, as written
+
+
 def _select_locator(payload: CanonicalPayload, selector: str) -> str:
     if not selector.startswith("$") or len(selector) > 1024:
         raise SnapshotError() from None

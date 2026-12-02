@@ -237,6 +237,21 @@ The nine-stage pipeline needs to read the signed ledger in ways the frozen `Ledg
 - **B-09 confinement is opt-in and fail-closed.** `servers.yaml` `confinement.mode` is `off` (default) or `required`; there is no best-effort mode. macOS uses `sandbox-exec` and Linux uses `bwrap`; on any other platform, including Windows, `required` refuses to start the server and never runs it unconfined. Network defaults to none; `network: host` exposes the host loopback, including the Control Room, and is an explicit choice. Whether macOS and Linux actually enforce the generated rules is not established by this repository's tests.
 - **B-09 anchoring targets an append-only file path.** `cloak daemon --anchor-file` appends signed, hash-chained checkpoints (at start, every interval, and at shutdown); `cloak anchor` writes one; `cloak verify --anchor-file` checks the ledger against them. It catches a swapped or rolled-back ledger and edited, deleted or reordered anchors. It cannot detect the newest anchors being removed from the end of the file, and it does not help against an attacker who holds the signing key, so the file belongs on a separate medium or an append-only share. Git as a target was not built.
 
+## Operator local view: a reveal provider for the Control Room (post-Stage 5)
+
+The Control Room has had a `decloak` endpoint and a `Decloaker` hook since B-05, but the daemon never
+passed one, so the local view always said it was unavailable. `cloakroom.pipeline.hooks.PipelineDecloaker`
+now backs it, using `VaultEngine.reveal_issued` / `vault.hydrator.restore_issued`: the session-scoped
+vault read the hydrator already uses, for one whole handle at a time.
+
+- Only a handle issued to the entry's own session is shown; another session's, a stale one, a `SECRET`
+  (refused in the Control Room, in the hook and in the vault read), and text that merely contains a
+  handle all give nothing.
+- The existing unscoped `restore_local` is unchanged. It deliberately skips exact-canonical values,
+  which are most identifiers, so it could not serve this.
+- The reveal is operator-only and local; nothing travels to the assistant or the event stream, and the
+  Control Room still logs only entry ids.
+
 ## DriftWatch description drift (post-Stage 5)
 
 **Status:** accepted by the user. **Owner:** Dev C records; the change is in the Dev A registry (`registry/pinning.py`), the pipeline, and the onboarding wizard.

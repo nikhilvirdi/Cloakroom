@@ -33,6 +33,7 @@ class Composed:
     ledger: LedgerStore
     snapshots: SnapshotEngine
     registry: Registry
+    vault: VaultEngine
     _stack: ExitStack
 
     async def aclose(self) -> None:
@@ -95,7 +96,7 @@ def compose_pipeline(
             config=config,
         )
         holder.append(pipeline)
-        return Composed(pipeline, pool, ledger, snapshots, registry, stack)
+        return Composed(pipeline, pool, ledger, snapshots, registry, vault, stack)
     except BaseException:
         stack.close()
         raise

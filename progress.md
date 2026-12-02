@@ -362,7 +362,7 @@ All four Stage 0 Pre-Flight alignment decisions have been documented in `docs/ve
 
 On `feature/post-stage5` (not yet merged): the DriftWatch gaps are fixed and the demo scenario is built; the benchmark results in `benchmarks/results/` are regenerated on that code. After that, before any release to `main`: run the Linux and macOS checks (symlinks, reflink, peer credentials, Unix-socket IPC, OS confinement enforcement and the sandbox-escape test) on a POSIX host, and revisit B-10 once the new frontend lands. Live replay is deferred.
 
-Frontend merged (branch `merge/frontend-into-integration`, not yet in `integration`): `frontend/` from the `frontend` branch, with no backend or frontend code changed; see `docs/FRONTEND.md`.
+Frontend merged (branch `merge/frontend-into-integration`, not yet in `integration`): `frontend/` from the `frontend` branch, with no frontend code changed; the one backend change is the operator local-view reveal provider (`PipelineDecloaker`, ADR in `docs/DECISIONS.md`). See `docs/FRONTEND.md`.
 
 Hackathon brownie challenge 3 (observability): `src/cloakroom/controlroom/observability.py` records real requests and serves `GET /api/metrics` plus a stand-in `/observability` page; see `docs/OBSERVABILITY.md`. On branch `feature/observability`, not merged; not yet wired into the new frontend.
 
