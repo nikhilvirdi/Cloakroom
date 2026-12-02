@@ -2,7 +2,10 @@
 
 A-03: Implements:
 - Tier 1: Structural hash (tool name + input schema + binding hash) → immediate quarantine
-- Tier 2: Semantic description hash → high-severity vs low-severity drift detection
+- Tier 2: Semantic description hash → high-severity vs low-severity drift detection. The pin
+  keeps the previous (normalised) description, so only words that were *added* are judged;
+  older pins without it fall back to judging the whole new description.
+- Accepting a low-severity drift persists the new pin to ``mcp.lock.json``
 - Dynamic description pattern exemptions
 - Unified diff rendering for Control Room
 """
@@ -11,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,6 +36,18 @@ class _PinRecord:
     description_hash: str
     pin_version: int
     approved_by: str | None = None
+    # The normalised text that was hashed. Absent in pins written before it was stored.
+    description: str | None = None
+
+
+@dataclass(frozen=True)
+class _Pending:
+    """The last drift observed for a pin, kept so a person accepts exactly what was reviewed."""
+
+    structural_hash: str
+    description_hash: str
+    description: str
+    high_severity: bool
 
 
 class _LockFile(BaseModel):
@@ -64,6 +80,7 @@ class PinningEngine:
             lock_path: Path to mcp.lock.json (None = no pins, all tools need pinning)
         """
         self._pins: dict[tuple[str, str], _PinRecord] = {}
+        self._pending: dict[tuple[str, str], _Pending] = {}
 
         if lock_path is not None and lock_path.exists():
             self._load_pins(lock_path)
@@ -87,6 +104,9 @@ class PinningEngine:
                         description_hash=pin_data.get("description_hash", ""),
                         pin_version=pin_data.get("pin_version", 1),
                         approved_by=pin_data.get("approved_by"),
+                        description=pin_data.get("description")
+                        if isinstance(pin_data.get("description"), str)
+                        else None,
                     )
                     self._pins[(server_id, tool_name)] = record
 
@@ -115,6 +135,20 @@ class PinningEngine:
         canonical = canonical_object(structural_record)
         return hashlib.sha256(canonical).hexdigest()
 
+    def normalize_description(self, description: str, dynamic_patterns: tuple[str, ...]) -> str:
+        """The description with declared dynamic regions removed and whitespace normalised.
+
+        This is the text that is hashed, stored in the pin, and compared word by word.
+        """
+        normalized = description
+        for pattern in dynamic_patterns:
+            try:
+                normalized = re.sub(pattern, "", normalized, flags=re.IGNORECASE)
+            except re.error:
+                # Invalid regex pattern - skip
+                continue
+        return " ".join(normalized.split())
+
     def compute_description_hash(self, description: str, dynamic_patterns: tuple[str, ...]) -> str:
         """
         Compute Tier-2 semantic description hash.
@@ -126,18 +160,7 @@ class PinningEngine:
         Returns:
             SHA-256 hex of normalized description (dynamic regions removed)
         """
-        # Strip declared dynamic regions
-        normalized = description
-        for pattern in dynamic_patterns:
-            try:
-                normalized = re.sub(pattern, "", normalized, flags=re.IGNORECASE)
-            except re.error:
-                # Invalid regex pattern - skip
-                continue
-
-        # Normalize whitespace
-        normalized = " ".join(normalized.split())
-
+        normalized = self.normalize_description(description, dynamic_patterns)
         return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
     def detect_high_severity_mutation(
@@ -198,7 +221,8 @@ class PinningEngine:
         Returns:
             PinVerificationResult with status and diff
         """
-        pin = self._pins.get((server_id, tool_name))
+        key = (server_id, tool_name)
+        pin = self._pins.get(key)
 
         # No pin = needs initial pinning (not drift)
         if pin is None:
@@ -216,6 +240,7 @@ class PinningEngine:
 
         # Tier 1: Structural drift → immediate quarantine
         if current_structural != pin.structural_hash:
+            self._pending.pop(key, None)  # a schema change is re-pinned, never accepted in place
             return PinVerificationResult(
                 status=PinStatus.QUARANTINED_SCHEMA_DRIFT,
                 structural_schema_hash=current_structural,
@@ -226,9 +251,13 @@ class PinningEngine:
 
         # Tier 2: Semantic description drift
         if current_description != pin.description_hash:
-            # We only have the hash of the old description, not the text itself.
-            # Check if the NEW description contains high-severity patterns.
-            is_high, reasons = self.detect_high_severity_mutation(None, description)
+            # With the old text we judge only the words that were added; a pin written before
+            # the text was stored can only be judged on the whole new description.
+            normalized = self.normalize_description(description, dynamic_patterns)
+            is_high, reasons = self.detect_high_severity_mutation(pin.description, normalized)
+            self._pending[key] = _Pending(
+                current_structural, current_description, normalized, is_high
+            )
 
             if is_high:
                 return PinVerificationResult(
@@ -248,6 +277,7 @@ class PinningEngine:
                 )
 
         # No drift detected
+        self._pending.pop(key, None)
         return PinVerificationResult(
             status=PinStatus.OK,
             structural_schema_hash=current_structural,
@@ -258,7 +288,10 @@ class PinningEngine:
 
     def accept_pin(self, server_id: str, tool_name: str, approver: str, lock_path: Path) -> str:
         """
-        Accept a low-severity drift and update pin.
+        Accept a low-severity description drift and persist the new pin.
+
+        What is accepted is exactly the drift last observed for this tool, so a description that
+        changed again after it was reviewed is not accepted by an old click.
 
         Args:
             server_id: Server identifier
@@ -270,28 +303,51 @@ class PinningEngine:
             Updated pin version identifier
 
         Raises:
-            RegistryError: If pin is quarantined or no drift pending
+            RegistryError: If there is no pin, no drift pending, the drift is high-severity
+                or structural, or the lock file cannot be updated
         """
-        pin = self._pins.get((server_id, tool_name))
-        if pin is None:
+        key = (server_id, tool_name)
+        pin = self._pins.get(key)
+        pending = self._pending.get(key)
+        if (
+            pin is None
+            or pending is None
+            or pending.high_severity
+            or pending.structural_hash != pin.structural_hash
+        ):
             raise RegistryError()
-
-        # Cannot accept quarantined pins
-        # (This would need current verification status passed in; simplified here)
-
-        new_version = pin.pin_version + 1
-
-        # Update in-memory
-        updated_pin = _PinRecord(
+        updated = _PinRecord(
             tool_name=tool_name,
             structural_hash=pin.structural_hash,
-            description_hash=pin.description_hash,
-            pin_version=new_version,
+            description_hash=pending.description_hash,
+            pin_version=pin.pin_version + 1,
             approved_by=approver,
+            description=pending.description,
         )
-        self._pins[(server_id, tool_name)] = updated_pin
+        self._persist(lock_path, server_id, updated)
+        self._pins[key] = updated
+        self._pending.pop(key, None)
+        return f"{server_id}/{tool_name}@v{updated.pin_version}"
 
-        # TODO: Write back to lock_path (requires careful JSON update)
-        # For A-03, this is a placeholder - full persistence in C-02 integration
-
-        return f"{server_id}/{tool_name}@v{new_version}"
+    @staticmethod
+    def _persist(lock_path: Path, server_id: str, record: _PinRecord) -> None:
+        """Rewrite the lock file atomically with one pin replaced; fail closed on any problem."""
+        try:
+            raw = json.loads(lock_path.read_text(encoding="utf-8"))
+            entry = raw["pins"][server_id][record.tool_name]
+            if not isinstance(entry, dict):
+                raise RegistryError()
+            entry.update(
+                {
+                    "structural_hash": record.structural_hash,
+                    "description_hash": record.description_hash,
+                    "pin_version": record.pin_version,
+                    "approved_by": record.approved_by,
+                    "description": record.description,
+                }
+            )
+            temporary = lock_path.with_name(lock_path.name + ".tmp")
+            temporary.write_text(json.dumps(raw, indent=2, sort_keys=True), encoding="utf-8")
+            os.replace(temporary, lock_path)
+        except (OSError, ValueError, KeyError, TypeError):
+            raise RegistryError() from None

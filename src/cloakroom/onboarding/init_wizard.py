@@ -103,6 +103,9 @@ class ServerDefinition:
 class PinHashes:
     structural_hash: str
     description_hash: str
+    # The normalised description that was hashed. Stored in the pin so a later change is judged
+    # on the words it adds, not on the whole text.
+    description: str | None = None
 
 
 class ToolLister(Protocol):
@@ -452,6 +455,7 @@ class InitWizard:
         pins: dict[str, dict[str, Any]] = {
             sid: dict(tools) for sid, tools in (lock_doc.get("pins") or {}).items()
         }
+        backfilled: list[str] = []  # unchanged pins that gained their description text
 
         if moving:
             self._io.show("Moving to Cloakroom: " + ", ".join(sorted(moving)))
@@ -484,6 +488,11 @@ class InitWizard:
                         or existing.get("description_hash") != hashes.description_hash
                     ):
                         report.drifted.append(tool_key)  # never re-pinned silently
+                    elif existing.get("description") is None and hashes.description is not None:
+                        # Identical hashes prove identical text, so recording it changes nothing
+                        # about what is trusted; it lets later drift be judged on added words.
+                        existing["description"] = hashes.description
+                        backfilled.append(tool_key)
                     continue
                 self._show_pin(server_id, tool, final)
                 if not self._io.confirm(f"Trust and pin {tool_key} exactly as shown?"):
@@ -495,6 +504,7 @@ class InitWizard:
                     "description_hash": hashes.description_hash,
                     "pin_version": 1,
                     "approved_by": APPROVER,
+                    **({} if hashes.description is None else {"description": hashes.description}),
                 }
                 report.pinned.append(tool_key)
 
@@ -535,7 +545,7 @@ class InitWizard:
             )
         if bindings_out != bindings_before:
             plan.append((bindings_path, _read_text(bindings_path), _dump_yaml(bindings_out), False))
-        if report.pinned:
+        if report.pinned or backfilled:
             plan.append((lock_path, _read_text(lock_path), _dump_json(lock_out), False))
         host_text = _dump_json(host_out)
         host_before = _read_text(host_config)

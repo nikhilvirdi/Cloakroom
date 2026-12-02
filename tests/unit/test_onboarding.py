@@ -142,6 +142,9 @@ class Hasher:
             self._engine.compute_description_hash(
                 tool.get("description", ""), record.dynamic_description_patterns
             ),
+            self._engine.normalize_description(
+                tool.get("description", ""), record.dynamic_description_patterns
+            ),
         )
 
 
@@ -382,6 +385,7 @@ async def test_every_tool_is_shown_in_full_and_pinned_only_after_its_own_yes(env
     pin = lock["documents"]["read_document"]
     assert pin["pin_version"] == 1 and pin["approved_by"] == "local_user"
     assert len(pin["structural_hash"]) == len(pin["description_hash"]) == 64
+    assert pin["description"] == " ".join(READ["description"].split()), "the old text is stored"
 
 
 @pytest.mark.asyncio
@@ -391,6 +395,29 @@ async def test_a_declined_tool_is_offered_again_on_the_next_run(env: Env) -> Non
     again, _, _ = make(env, answers([True]))
     report = await run(again, env)
     assert report.pinned == ["weather.get_forecast"] and report.migrated == []
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_legacy_pin_gets_its_text_backfilled_and_nothing_else(env: Env) -> None:
+    """Identical hashes prove identical text, so recording it changes nothing that is trusted."""
+    wiz, _, _ = make(env, answers(ALL_YES, FIRST_RUN))
+    await run(wiz, env)
+    document = json.loads(env.runtime.mcp_lock.read_text(encoding="utf-8"))
+    for tools in document["pins"].values():
+        for pin in tools.values():
+            del pin["description"]  # a pin written before the text was stored
+    env.runtime.mcp_lock.write_text(json.dumps(document), encoding="utf-8")
+
+    again, _, _ = make(env, answers([]))
+    report = await run(again, env)
+
+    assert report.drifted == [] and report.pinned == []
+    after = json.loads(env.runtime.mcp_lock.read_text(encoding="utf-8"))["pins"]
+    for server, tools in document["pins"].items():
+        for name, before in tools.items():
+            restored = after[server][name]
+            assert restored.pop("description"), "the text is back"
+            assert restored == before, "hashes, version and approver are exactly as they were"
 
 
 @pytest.mark.asyncio

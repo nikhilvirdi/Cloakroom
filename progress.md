@@ -163,7 +163,7 @@ Built on one branch (`feature/stage5-hardening`) and merged into `integration` w
 **B-09, confinement and anchoring.** Confinement (`gateway/confinement.py`, a `confinement:` block in `servers.yaml`) generates a macOS `sandbox-exec` profile or a Linux `bwrap` command, is off by default, and `required` refuses to start a server that cannot be confined, which on Windows is every one. Anchoring (`ledger/anchoring.py`; `cloak daemon --anchor-file`, `cloak anchor`, `cloak verify --anchor-file`) appends signed, hash-chained checkpoints; a ledger swapped for another valid one passes plain `cloak verify` and is caught against the anchors. A race that could fork the anchor chain at shutdown was found by the full suite, reproduced in a test and fixed.
 
 **Open items**
-- *DriftWatch gaps (A-07 finding).* The high-severity word check runs on the whole new description, so `record_payment`, `update_claim_status` and `send_mail` are quarantined by any description change; and a rewrite that avoids the keyword list is only flagged low-severity, which does not block the tool. Decided: store the previous description, check only newly added content, and block R2 to R4 tools on an unaccepted description change while R0 tools stay callable and flagged; accepting must persist to `mcp.lock.json`.
+- *DriftWatch gaps (A-07 finding): FIXED on `feature/post-stage5`, not yet merged.* The pin now stores the previous description and only added words are judged (false-positive quarantines 15 of 65 to 0 of 65); an unaccepted description change blocks R2 to R4 tools while read-only tools are flagged and stay callable; accepting persists to `mcp.lock.json` and takes effect on the next call. `cloak init` backfills the text for unchanged older pins. Still true: an evasive rewrite is not detected as malicious, only blocked or flagged by the rules above.
 - *OS confinement enforcement is NOT ESTABLISHED* on macOS and Linux, and the hostile-server escape test is written but skipped on Windows. Left for later.
 - *Anchoring limits.* Removing the newest anchors from the end of the file is not detectable, and an attacker who holds the signing key can forge both; the file belongs on a separate medium or append-only share.
 - *Power loss and OS crash* durability was not tested; crash tests are process kills.
@@ -343,7 +343,7 @@ All four Stage 0 Pre-Flight alignment decisions have been documented in `docs/ve
 | **Hexagonal ports** | COMPLETE (C-00) | None |
 | **Vault, cloak pipeline, ledger** | COMPLETE (Gate 1; ledger write path optimised in B-08; checkpoint anchoring in B-09) | Vault issued-handle root is recomputed on writes |
 | **Execution pipeline** (`pipeline/`) | COMPLETE (Gate 2, C-03) | Live replay through the pipeline (deferred) |
-| **Registry, DriftWatch pinning** (`registry/`) | COMPLETE (A-03) with two known gaps | Description-drift fix decided, in progress (see Stage 5 open items) |
+| **Registry, DriftWatch pinning** (`registry/`) | COMPLETE (A-03); description-drift gaps fixed on `feature/post-stage5` | Not detected as malicious: rewrites that avoid the keyword list (blocked or flagged by policy instead) |
 | **Policy engine and taint** (`policy/`) | COMPLETE (A-04); tainted-session rule kept by decision | None |
 | **Snapshots and verified undo** (`snapshots/`) | COMPLETE (B-03) | None |
 | **Gateway, client pool, shim** (`gateway/`) | COMPLETE (B-04); opt-in OS confinement (B-09) | Confinement enforcement unverified on macOS and Linux |
