@@ -6,18 +6,24 @@ import { KernelOverviewSection } from '@/components/sections/kernel-overview/Ker
 import { SecuritySection } from '@/components/sections/security/SecuritySection';
 import { TransactionsSection } from '@/components/sections/transactions/TransactionsSection';
 import { CONTROL_ROOM_PATH, DOCS_URL } from '@/config/links';
+import { useEffect } from 'react';
 import { Link } from 'react-router';
 
 const HERO_COLORS = ['#1e3fd8', '#f6f8ff', '#a5d8ff', '#38bdf8'] as const;
 
 export function HomePage() {
+  useEffect(() => {
+    const section = document.getElementById(window.location.hash.slice(1));
+    section?.scrollIntoView();
+  }, []);
+
   return (
     <div className="min-h-screen bg-[#0a0a0a] text-white">
       <Navbar />
 
       <main>
         <section
-          aria-label="Cloakroom introduction"
+          aria-label="Reduct introduction"
           className="relative flex min-h-[calc(100svh-60px)] w-full items-end overflow-hidden bg-[#0a0a0a]"
         >
           {/* Full-width WebGL2 ASCII horizon behind foreground content */}
@@ -44,8 +50,13 @@ export function HomePage() {
           {/* Lower-left editorial headline and actions */}
           <div className="pointer-events-none relative z-20 w-full px-5 pt-36 pb-12 sm:px-6 sm:pt-48 sm:pb-16 lg:px-8 lg:pt-60 lg:pb-20 xl:px-10">
             <h1 className="max-w-[1120px] text-[36px] leading-[1.125] font-normal tracking-[-0.04em] text-white sm:text-[48px] md:text-[60px] lg:text-[72px]">
-              A deterministic kernel between your agents and everything they can reach.
+              A deterministic execution kernel for MCP
             </h1>
+            <p className="mt-4 max-w-[660px] text-[15px] leading-relaxed text-[#a1a1aa] sm:text-[17px]">
+              Reduct evaluates information-flow policy before dispatch and pseudonymizes sensitive
+              results before they reach the host. It verifies pinned tool definitions and journals
+              execution for snapshot-backed recovery.
+            </p>
 
             <div className="pointer-events-auto mt-7 flex flex-wrap items-center gap-3.5 sm:mt-8">
               <Link

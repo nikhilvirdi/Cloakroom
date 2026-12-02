@@ -76,12 +76,12 @@ export function TransactionalExecutionViz() {
   }, [isAnimating, manualPaused, stageIndex]);
 
   useEffect(() => {
-    if (!manualPaused) return undefined;
+    if (!isAnimating || !manualPaused) return undefined;
     const resumeTimer = window.setTimeout(() => {
       setManualPaused(false);
     }, 6500);
     return () => window.clearTimeout(resumeTimer);
-  }, [manualPaused, stageIndex]);
+  }, [isAnimating, manualPaused, stageIndex]);
 
   const currentStage = STAGES[stageIndex] ?? STAGES[0];
   if (!currentStage) return null;
@@ -137,7 +137,7 @@ export function TransactionalExecutionViz() {
                 setStageIndex(idx);
               }}
               aria-current={active ? 'step' : undefined}
-              className="group relative flex w-full cursor-pointer items-start gap-3 text-left focus:outline-none"
+              className="group relative flex w-full cursor-pointer items-start gap-3 text-left"
             >
               {/* Meaningful execution timeline track */}
               {idx < STAGES.length - 1 ? (

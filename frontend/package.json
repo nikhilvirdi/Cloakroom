@@ -1,9 +1,9 @@
 {
-  "name": "cloakroom-web",
+  "name": "reduct-web",
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Cloakroom web interface and Control Room host",
+  "description": "Reduct web interface and Control Room host",
   "engines": {
     "node": ">=22.0.0"
   },

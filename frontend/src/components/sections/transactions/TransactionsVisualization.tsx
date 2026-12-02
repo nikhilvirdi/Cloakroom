@@ -331,13 +331,11 @@ export function TransactionsVisualization() {
 
   const elapsedMsRef = useRef(0);
   const hasEnteredViewRef = useRef(false);
-  const holdAfterRestoreRef = useRef(false);
-
-  useEffect(() => {
-    holdAfterRestoreRef.current = holdAfterRestore;
-  }, [holdAfterRestore]);
+  const stageCaptionRef = useRef<HTMLDivElement>(null);
+  const [keyboardOnAction, setKeyboardOnAction] = useState(false);
 
   const jumpToPhase = useCallback((phaseId: ParticlePhaseId, shouldHoldAtEnd = false) => {
+    stageCaptionRef.current?.focus({ preventScroll: true });
     const targetMs = STAGE_START_TIMES_MS[phaseId] ?? 0;
     elapsedMsRef.current = targetMs;
     setHoldAfterRestore(shouldHoldAtEnd);
@@ -411,7 +409,12 @@ export function TransactionsVisualization() {
       return;
     }
 
-    if (!isAnimating) {
+    const restoreStopMs = STAGE_START_TIMES_MS.restored + 1450;
+    if (
+      !isAnimating ||
+      keyboardOnAction ||
+      (holdAfterRestore && elapsedMsRef.current >= restoreStopMs)
+    ) {
       return;
     }
 
@@ -425,9 +428,9 @@ export function TransactionsVisualization() {
       let nextElapsed = elapsedMsRef.current + dt;
 
       // If user initiated Undo, rest steadily on Verified Restoration until Replay is clicked.
-      const restoredStart = STAGE_START_TIMES_MS.restored;
-      if (holdAfterRestoreRef.current && nextElapsed >= restoredStart + 1450) {
-        nextElapsed = restoredStart + 1450;
+      const finishedRestoring = holdAfterRestore && nextElapsed >= restoreStopMs;
+      if (finishedRestoring) {
+        nextElapsed = restoreStopMs;
       } else if (nextElapsed >= TOTAL_CYCLE_MS) {
         nextElapsed = nextElapsed % TOTAL_CYCLE_MS;
       }
@@ -446,14 +449,21 @@ export function TransactionsVisualization() {
         }
       }
 
-      rafId = window.requestAnimationFrame(frameLoop);
+      if (!finishedRestoring) rafId = window.requestAnimationFrame(frameLoop);
     };
 
     rafId = window.requestAnimationFrame(frameLoop);
     return () => {
       window.cancelAnimationFrame(rafId);
     };
-  }, [isAnimating, isInView, prefersReducedMotion, reducedPhaseId]);
+  }, [
+    holdAfterRestore,
+    isAnimating,
+    isInView,
+    keyboardOnAction,
+    prefersReducedMotion,
+    reducedPhaseId,
+  ]);
 
   const activeStage = prefersReducedMotion
     ? resolvePhaseAtTime(STAGE_START_TIMES_MS[reducedPhaseId]).stage
@@ -480,7 +490,7 @@ export function TransactionsVisualization() {
 
       {/* Minimal contextual stage caption and contextual Undo / Replay action */}
       <div className="mt-4 flex min-h-[44px] flex-wrap items-center justify-between gap-4">
-        <div className="min-w-0">
+        <div ref={stageCaptionRef} className="min-w-0" tabIndex={-1}>
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <span className="text-[14px] font-medium text-white">{activeStage.label}</span>
             <span className="text-[13.5px] text-[#8c8c96]">{activeStage.summary}</span>
@@ -494,8 +504,12 @@ export function TransactionsVisualization() {
           {showUndoControl ? (
             <button
               type="button"
+              onFocus={(event) =>
+                setKeyboardOnAction(event.currentTarget.matches(':focus-visible'))
+              }
+              onBlur={() => setKeyboardOnAction(false)}
               onClick={() => jumpToPhase(prefersReducedMotion ? 'restored' : 'verify', true)}
-              className="cursor-pointer rounded-none bg-white/[0.08] px-4 py-2 text-[13px] font-medium text-white transition-colors outline-none hover:bg-white/[0.15] focus-visible:bg-white/[0.18]"
+              className="cursor-pointer rounded-none bg-white/[0.08] px-4 py-2 text-[13px] font-medium text-white transition-colors hover:bg-white/[0.15] focus-visible:bg-white/[0.18]"
             >
               Undo
             </button>
@@ -504,8 +518,12 @@ export function TransactionsVisualization() {
           {showReplayControl ? (
             <button
               type="button"
+              onFocus={(event) =>
+                setKeyboardOnAction(event.currentTarget.matches(':focus-visible'))
+              }
+              onBlur={() => setKeyboardOnAction(false)}
               onClick={() => jumpToPhase(prefersReducedMotion ? 'commit' : 'original', false)}
-              className="cursor-pointer rounded-none bg-white/[0.06] px-4 py-2 text-[13px] font-medium text-[#d4d4d8] transition-colors outline-none hover:bg-white/[0.12] hover:text-white focus-visible:bg-white/[0.16]"
+              className="cursor-pointer rounded-none bg-white/[0.06] px-4 py-2 text-[13px] font-medium text-[#d4d4d8] transition-colors hover:bg-white/[0.12] hover:text-white focus-visible:bg-white/[0.16]"
             >
               Replay
             </button>

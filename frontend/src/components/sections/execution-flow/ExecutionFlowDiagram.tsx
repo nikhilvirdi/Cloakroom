@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+} from 'react';
 import { useViewportMotion } from '../../../hooks/useViewportMotion';
 import {
   ARCHITECTURE_EDGES,
@@ -134,19 +141,88 @@ function samplePolyline(points: readonly Point[], progress: number, reverse = fa
   return points[points.length - 1] ?? first;
 }
 
+interface Inspection {
+  readonly nodeId: ArchitectureNodeId;
+  readonly stage?: PipelineStageItem;
+}
+
+const R4_DENIAL_INDEX = EXECUTION_STEPS.findIndex((step) => step.id === 't2_denied');
+
+function nextTraceIndex(index: number) {
+  const next = (index + 1) % EXECUTION_STEPS.length;
+  return next === R4_DENIAL_INDEX ? next + 1 : next;
+}
+
+const TRACE_BUTTON =
+  'cursor-pointer bg-white/[0.06] px-2.5 py-1 text-[11px] text-[#d4d4d8] transition-colors hover:bg-white/10 hover:text-white aria-disabled:cursor-default aria-disabled:opacity-45';
+
 export function ExecutionFlowDiagram() {
   const containerRef = useRef<HTMLDivElement>(null);
   const { isAnimating, prefersReducedMotion } = useViewportMotion(containerRef);
 
   const [stepIndex, setStepIndex] = useState(0);
-  const [hoveredNodeId, setHoveredNodeId] = useState<ArchitectureNodeId | null>(null);
-  const [focusedNodeId, setFocusedNodeId] = useState<ArchitectureNodeId | null>(null);
-  const [hoveredStage, setHoveredStage] = useState<PipelineStageItem | null>(null);
+  const [hovered, setHovered] = useState<Inspection | null>(null);
+  const [focused, setFocused] = useState<Inspection | null>(null);
+  const [selected, setSelected] = useState<Inspection | null>(null);
+  const [paused, setPaused] = useState(false);
+  const [announcement, setAnnouncement] = useState('');
 
   const packetRefs = useRef<(SVGRectElement | null)[]>([]);
+  const nextStepRef = useRef<HTMLButtonElement>(null);
 
   const currentStep = EXECUTION_STEPS[stepIndex] ?? EXECUTION_STEPS[0];
-  const inspectedNodeId = hoveredNodeId ?? focusedNodeId;
+  const isAwaitingApproval = currentStep?.requiresApproval === true;
+  const inspection = focused ?? hovered ?? selected;
+  const inspectedNodeId = inspection?.nodeId ?? null;
+  const inspectedStage = inspection?.stage;
+
+  const inspect = (nodeId: ArchitectureNodeId, stage?: PipelineStageItem) => {
+    const target = { nodeId, stage };
+    return {
+      onMouseEnter: () => setHovered(target),
+      onMouseLeave: () => setHovered(null),
+      onFocus: () => setFocused(target),
+      onBlur: () => setFocused(null),
+      onClick: () => setSelected(target),
+    };
+  };
+
+  const dismissInspection = () => {
+    setHovered(null);
+    setFocused(null);
+    setSelected(null);
+  };
+
+  const handleInspectionKey = (
+    event: KeyboardEvent,
+    nodeId: ArchitectureNodeId,
+    stage?: PipelineStageItem,
+  ) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      const target = { nodeId, stage };
+      setFocused(target);
+      setSelected(target);
+    }
+  };
+
+  const showStep = (index: number) => {
+    dismissInspection();
+    setStepIndex(index);
+    const step = EXECUTION_STEPS[index];
+    if (step) setAnnouncement(`${step.statusText}. ${step.summary}`);
+  };
+
+  const nextStep = () => {
+    if (isAwaitingApproval) return;
+    setPaused(true);
+    showStep(nextTraceIndex(stepIndex));
+  };
+
+  const decide = (approved: boolean) => {
+    nextStepRef.current?.focus();
+    showStep(approved ? nextTraceIndex(stepIndex) : R4_DENIAL_INDEX);
+  };
 
   const activeNodeSet = useMemo(
     () => new Set<ArchitectureNodeId>(currentStep?.activeNodes ?? []),
@@ -168,21 +244,15 @@ export function ExecutionFlowDiagram() {
 
   // Continuous RAF step clock updating active packet coordinates directly without per-frame React renders.
   useEffect(() => {
-    if (!currentStep) {
-      return;
-    }
+    if (!currentStep || !isAnimating || paused || inspectedNodeId !== null) return undefined;
 
-    if (prefersReducedMotion) {
-      const timer = window.setTimeout(() => {
-        setStepIndex((prev) => (prev + 1) % EXECUTION_STEPS.length);
-      }, 3200);
-      return () => {
-        window.clearTimeout(timer);
-      };
-    }
-
-    if (!isAnimating) {
-      return;
+    if (!packetRefs.current[0]?.getClientRects().length) {
+      if (isAwaitingApproval) return undefined;
+      const timer = window.setTimeout(
+        () => setStepIndex(nextTraceIndex(stepIndex)),
+        currentStep.durationMs,
+      );
+      return () => window.clearTimeout(timer);
     }
 
     let rafId = 0;
@@ -214,7 +284,7 @@ export function ExecutionFlowDiagram() {
       }
 
       if (elapsed >= duration) {
-        setStepIndex((prev) => (prev + 1) % EXECUTION_STEPS.length);
+        if (!isAwaitingApproval) setStepIndex(nextTraceIndex(stepIndex));
         return;
       }
 
@@ -225,9 +295,41 @@ export function ExecutionFlowDiagram() {
     return () => {
       window.cancelAnimationFrame(rafId);
     };
-  }, [currentStep, isAnimating, prefersReducedMotion]);
+  }, [currentStep, inspectedNodeId, isAnimating, isAwaitingApproval, paused, stepIndex]);
 
   const inspectedNode = inspectedNodeId ? NODE_MAP.get(inspectedNodeId) : undefined;
+
+  const inspectionDetail = inspectedStage ? (
+    <div>
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[12px]">
+        <span className="font-sans font-medium text-white">
+          {inspectedStage.label}: {inspectedStage.title}
+        </span>
+        <span className="font-mono text-[11px]" style={{ color: STATUS_TEXT_COLOR.accent }}>
+          Staged Request Pipeline
+        </span>
+      </div>
+      <p className="mt-1 font-sans text-[13.5px] leading-[1.5] text-[#8c8c96]">
+        {inspectedStage.detail}
+      </p>
+    </div>
+  ) : inspectedNode ? (
+    <div>
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[12px]">
+        <span className="font-sans font-medium text-white">{inspectedNode.title}</span>
+        <span
+          className="font-mono text-[11px]"
+          style={{ color: STATUS_TEXT_COLOR[inspectedNode.statusTone ?? 'neutral'] }}
+        >
+          {inspectedNode.boundary}
+        </span>
+        <span className="font-sans text-[#64646d]">{inspectedNode.directNeighborsSummary}</span>
+      </div>
+      <p className="mt-1 font-sans text-[13.5px] leading-[1.5] text-[#8c8c96]">
+        {inspectedNode.roleSummary}
+      </p>
+    </div>
+  ) : null;
 
   const isAnyDispatchHighlighted = DISPATCH_EDGE_IDS.some((id) =>
     incidentEdgeSet ? incidentEdgeSet.has(id) : activeEdgeSet.has(id),
@@ -239,20 +341,76 @@ export function ExecutionFlowDiagram() {
   return (
     <div
       ref={containerRef}
-      className="w-full select-none"
-      aria-label="Interactive CloakKernel local deterministic execution architecture"
+      className="flex w-full flex-col select-none"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') dismissInspection();
+      }}
+      aria-label="Interactive Kernel local deterministic execution architecture"
     >
-      {/* Desktop & Wide Tablet Horizontal Schematic (Zero borders, zero dot grid, zero radius) */}
-      <div className="hidden min-[820px]:block">
+      {/* Trace controls precede the stacked breakdown on narrow screens. */}
+      <div className="mb-4 min-h-[78px]">
+        {currentStep ? (
+          <div>
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[12px]">
+              <span className="font-sans font-medium text-[#d4d4d8]">{currentStep.traceName}</span>
+              <span className="font-sans text-[#8c8c96]">{currentStep.stageLabel}</span>
+              <span
+                className="font-mono text-[11px]"
+                style={{ color: STATUS_TEXT_COLOR[currentStep.statusTone] }}
+              >
+                {currentStep.statusText}
+              </span>
+            </div>
+            <p className="mt-1 font-sans text-[13.5px] leading-[1.5] text-[#8c8c96]">
+              {currentStep.summary}
+            </p>
+          </div>
+        ) : null}
+        <div className="mt-2 flex flex-wrap gap-2">
+          {!prefersReducedMotion ? (
+            <button
+              type="button"
+              className={TRACE_BUTTON}
+              onClick={() => {
+                dismissInspection();
+                setPaused((value) => !value);
+              }}
+            >
+              {paused ? 'Play trace' : 'Pause trace'}
+            </button>
+          ) : null}
+          <button
+            ref={nextStepRef}
+            type="button"
+            className={TRACE_BUTTON}
+            onClick={nextStep}
+            aria-disabled={isAwaitingApproval}
+          >
+            Next step
+          </button>
+          {isAwaitingApproval ? (
+            <>
+              <button type="button" className={TRACE_BUTTON} onClick={() => decide(true)}>
+                Approve
+              </button>
+              <button type="button" className={TRACE_BUTTON} onClick={() => decide(false)}>
+                Deny
+              </button>
+            </>
+          ) : null}
+        </div>
+      </div>
+      {/* Desktop Horizontal Schematic (Zero borders, zero dot grid, zero radius) */}
+      <div className="hidden xl:block">
         <svg
           viewBox={`0 0 ${DIAGRAM_VIEWBOX.width} ${DIAGRAM_VIEWBOX.height}`}
           className="block h-auto w-full overflow-visible"
-          role="img"
-          aria-labelledby="cloakkernel-svg-title"
+          role="group"
+          aria-labelledby="kernel-svg-title"
           style={FONT_INTER}
         >
-          <title id="cloakkernel-svg-title">
-            CloakKernel Local Execution Architecture: MCP Hosts, Thin Stdio Shims, cloakd 9-Stage
+          <title id="kernel-svg-title">
+            Kernel Local Execution Architecture: MCP Hosts, Thin Stdio Shims, cloakd 9-Stage
             Pipeline, Isolated Ports, Encrypted Vault, Signed WAL Ledger, Snapshots, and Downstream
             MCP Servers
           </title>
@@ -555,7 +713,7 @@ export function ExecutionFlowDiagram() {
             const isConnected = connectedNodeSet ? connectedNodeSet.has(node.id) : false;
             const isStepActive = !inspectedNodeId && activeNodeSet.has(node.id);
             const isDimmed = inspectedNodeId !== null && !isConnected;
-            const isKeyboardFocused = focusedNodeId === node.id;
+            const nodeEvents = inspect(node.id);
 
             const surfaceFill = isInspected
               ? 'rgba(255, 255, 255, 0.085)'
@@ -575,34 +733,9 @@ export function ExecutionFlowDiagram() {
             return (
               <g
                 key={node.id}
-                role="button"
-                tabIndex={0}
-                aria-label={`${node.title}: ${node.boundary}. ${node.roleSummary}`}
-                className="cursor-pointer outline-none"
                 style={{
                   opacity: isDimmed ? 0.3 : 1,
                   transition: 'opacity 180ms ease-out',
-                }}
-                onMouseEnter={() => {
-                  setHoveredNodeId(node.id);
-                  if (node.id !== 'pipeline') {
-                    setHoveredStage(null);
-                  }
-                }}
-                onMouseLeave={() => {
-                  setHoveredNodeId((prev) => (prev === node.id ? null : prev));
-                  if (node.id === 'pipeline') {
-                    setHoveredStage(null);
-                  }
-                }}
-                onFocus={() => setFocusedNodeId(node.id)}
-                onBlur={() => setFocusedNodeId((prev) => (prev === node.id ? null : prev))}
-                onClick={() => setFocusedNodeId((prev) => (prev === node.id ? null : node.id))}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') {
-                    setFocusedNodeId(null);
-                    setHoveredNodeId(null);
-                  }
                 }}
               >
                 <rect
@@ -626,20 +759,6 @@ export function ExecutionFlowDiagram() {
                         ? 'rgba(255,255,255,0.28)'
                         : 'rgba(255,255,255,0.11)'
                     }
-                  />
-                ) : null}
-
-                {isKeyboardFocused ? (
-                  <rect
-                    x={node.x + 1}
-                    y={node.y + 1}
-                    width={node.width - 2}
-                    height={node.height - 2}
-                    rx={0}
-                    fill="none"
-                    stroke="rgba(165,216,255,0.5)"
-                    strokeWidth={1}
-                    strokeDasharray="3 3"
                   />
                 ) : null}
 
@@ -667,46 +786,6 @@ export function ExecutionFlowDiagram() {
                     >
                       Pipeline
                     </text>
-
-                    {PIPELINE_STAGES.map((stage) => {
-                      const isStageHighlighted =
-                        hoveredStage?.index === stage.index ||
-                        (!inspectedNodeId && currentStep?.activeStageIndex === stage.index);
-
-                      return (
-                        <g
-                          key={stage.index}
-                          onMouseEnter={() => setHoveredStage(stage)}
-                          onMouseLeave={() =>
-                            setHoveredStage((prev) => (prev?.index === stage.index ? null : prev))
-                          }
-                        >
-                          <rect
-                            x={node.x + 5}
-                            y={stage.y}
-                            width={node.width - 10}
-                            height={stage.height}
-                            rx={0}
-                            fill={
-                              isStageHighlighted
-                                ? 'rgba(255, 255, 255, 0.095)'
-                                : 'rgba(255, 255, 255, 0.022)'
-                            }
-                          />
-                          <text
-                            x={centerX}
-                            y={stage.y + stage.height / 2 + 4.2}
-                            textAnchor="middle"
-                            fontSize={12}
-                            fontWeight={isStageHighlighted ? 600 : 500}
-                            fill={isStageHighlighted ? '#ffffff' : '#b4b4bd'}
-                            style={FONT_INTER}
-                          >
-                            {stage.label}
-                          </text>
-                        </g>
-                      );
-                    })}
                   </>
                 ) : node.id === 'human' ? (
                   <>
@@ -981,6 +1060,67 @@ export function ExecutionFlowDiagram() {
                     ) : null}
                   </>
                 )}
+                <rect
+                  x={node.x}
+                  y={node.y}
+                  width={node.width}
+                  height={isPipeline ? 41 : node.height}
+                  fill="transparent"
+                  role="button"
+                  tabIndex={0}
+                  aria-label={node.title}
+                  aria-describedby={`architecture-node-${node.id}`}
+                  className="cursor-pointer focus-visible:stroke-[#a5d8ff]"
+                  {...nodeEvents}
+                  onKeyDown={(event) => handleInspectionKey(event, node.id)}
+                />
+                {isPipeline ? (
+                  <>
+                    {PIPELINE_STAGES.map((stage) => {
+                      const isStageHighlighted =
+                        inspectedStage?.index === stage.index ||
+                        (!inspectedNodeId && currentStep?.activeStageIndex === stage.index);
+
+                      return (
+                        <g
+                          key={stage.index}
+                          role="button"
+                          tabIndex={0}
+                          aria-label={stage.label}
+                          aria-describedby={`architecture-stage-${stage.index}`}
+                          className="group/stage cursor-pointer"
+                          {...inspect(node.id, stage)}
+                          onKeyDown={(event) => handleInspectionKey(event, node.id, stage)}
+                        >
+                          <rect
+                            x={node.x + 5}
+                            y={stage.y}
+                            width={node.width - 10}
+                            height={stage.height}
+                            className="group-focus-visible/stage:stroke-[#a5d8ff]"
+                            rx={0}
+                            fill={
+                              isStageHighlighted
+                                ? 'rgba(255, 255, 255, 0.095)'
+                                : 'rgba(255, 255, 255, 0.022)'
+                            }
+                          />
+                          <text
+                            x={centerX}
+                            y={stage.y + stage.height / 2 + 4.2}
+                            textAnchor="middle"
+                            fontSize={12}
+                            fontWeight={isStageHighlighted ? 600 : 500}
+                            fill={isStageHighlighted ? '#ffffff' : '#b4b4bd'}
+                            style={FONT_INTER}
+                          >
+                            {stage.label}
+                          </text>
+                        </g>
+                      );
+                    })}
+                  </>
+                ) : null}
               </g>
             );
           })}
@@ -1007,8 +1147,8 @@ export function ExecutionFlowDiagram() {
         </svg>
       </div>
 
-      {/* Narrow Viewport Responsive Breakdown (< 820px) */}
-      <div className="flex flex-col gap-3 min-[820px]:hidden">
+      {/* Mobile and tablet breakdown */}
+      <div className="flex flex-col gap-3 xl:hidden">
         {MOBILE_ZONE_GROUPS.map((group) => (
           <div key={group.label} className="bg-white/[0.02] p-3">
             <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
@@ -1024,7 +1164,7 @@ export function ExecutionFlowDiagram() {
                 </span>
               ) : null}
             </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {group.nodeIds.map((nodeId) => {
                 const node = NODE_MAP.get(nodeId);
                 if (!node) {
@@ -1036,11 +1176,9 @@ export function ExecutionFlowDiagram() {
                 const isDimmed = inspectedNodeId !== null && !isConnected;
 
                 return (
-                  <button
+                  <div
                     key={node.id}
-                    type="button"
-                    onClick={() => setFocusedNodeId((prev) => (prev === node.id ? null : node.id))}
-                    className={`rounded-none p-2.5 text-left transition-colors outline-none ${
+                    className={`rounded-none p-2.5 text-left transition-colors ${
                       isInspected || isStepActive
                         ? 'bg-white/[0.08] text-white'
                         : isConnected
@@ -1048,110 +1186,85 @@ export function ExecutionFlowDiagram() {
                           : 'bg-white/[0.03] text-[#d4d4d8]'
                     } ${isDimmed ? 'opacity-35' : 'opacity-100'}`}
                   >
-                    <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
-                      <span
-                        className={`text-[12.5px] font-medium text-white ${
-                          node.group === 'store' ||
-                          node.group === 'shim' ||
-                          node.group === 'downstream'
-                            ? 'font-mono'
-                            : 'font-sans'
-                        }`}
-                      >
-                        {node.title}
-                      </span>
-                      {node.statusLine ? (
+                    <button
+                      type="button"
+                      aria-describedby={`architecture-node-${node.id}`}
+                      className="block w-full cursor-pointer text-left"
+                      {...inspect(node.id)}
+                    >
+                      <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
                         <span
-                          className="font-mono text-[10px]"
-                          style={{ color: STATUS_TEXT_COLOR[node.statusTone ?? 'neutral'] }}
+                          className={`text-[12.5px] font-medium text-white ${
+                            node.group === 'store' ||
+                            node.group === 'shim' ||
+                            node.group === 'downstream'
+                              ? 'font-mono'
+                              : 'font-sans'
+                          }`}
                         >
-                          {node.statusLine}
+                          {node.title}
                         </span>
-                      ) : null}
-                    </div>
-                    <p className="mt-1 font-sans text-[12px] text-[#787880]">
-                      {node.lines.join(', ')}
-                    </p>
+                        {node.statusLine ? (
+                          <span
+                            className="font-mono text-[10px]"
+                            style={{ color: STATUS_TEXT_COLOR[node.statusTone ?? 'neutral'] }}
+                          >
+                            {node.statusLine}
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="mt-1 font-sans text-[12px] text-[#787880]">
+                        {node.lines.join(', ')}
+                      </p>
+                    </button>
                     {node.id === 'pipeline' ? (
                       <div className="mt-2 grid grid-cols-3 gap-1">
                         {PIPELINE_STAGES.map((stage) => {
                           const stageActive =
                             !inspectedNodeId && currentStep?.activeStageIndex === stage.index;
                           return (
-                            <span
+                            <button
                               key={stage.index}
-                              className={`px-1.5 py-1 text-center font-sans text-[10.5px] ${
+                              type="button"
+                              aria-describedby={`architecture-stage-${stage.index}`}
+                              {...inspect(node.id, stage)}
+                              className={`cursor-pointer px-1.5 py-1 text-center font-sans text-[10.5px] ${
                                 stageActive
                                   ? 'bg-white/[0.09] font-medium text-white'
                                   : 'bg-white/[0.03] text-[#8c8c96]'
                               }`}
                             >
                               {stage.label}
-                            </span>
+                            </button>
                           );
                         })}
                       </div>
                     ) : null}
-                  </button>
+                  </div>
                 );
               })}
             </div>
+            {inspectedNodeId && group.nodeIds.includes(inspectedNodeId) ? (
+              <div className="mt-2 px-2.5">{inspectionDetail}</div>
+            ) : null}
           </div>
         ))}
       </div>
 
-      {/* Borderless Live Trace / Component Inspection Line */}
-      <div className="mt-4 min-h-[48px]" aria-live="polite">
-        {hoveredStage ? (
-          <div>
-            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[12px]">
-              <span className="font-sans font-medium text-white">
-                {hoveredStage.label}: {hoveredStage.title}
-              </span>
-              <span className="font-mono text-[11px]" style={{ color: STATUS_TEXT_COLOR.accent }}>
-                Staged Request Pipeline
-              </span>
-            </div>
-            <p className="mt-1 font-sans text-[13.5px] leading-[1.5] text-[#8c8c96]">
-              {hoveredStage.detail}
-            </p>
-          </div>
-        ) : inspectedNode ? (
-          <div>
-            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[12px]">
-              <span className="font-sans font-medium text-white">{inspectedNode.title}</span>
-              <span
-                className="font-mono text-[11px]"
-                style={{ color: STATUS_TEXT_COLOR[inspectedNode.statusTone ?? 'neutral'] }}
-              >
-                {inspectedNode.boundary}
-              </span>
-              <span className="font-sans text-[#64646d]">
-                {inspectedNode.directNeighborsSummary}
-              </span>
-            </div>
-            <p className="mt-1 font-sans text-[13.5px] leading-[1.5] text-[#8c8c96]">
-              {inspectedNode.roleSummary}
-            </p>
-          </div>
-        ) : currentStep ? (
-          <div>
-            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[12px]">
-              <span className="font-sans font-medium text-[#d4d4d8]">{currentStep.traceName}</span>
-              <span className="font-sans text-[#8c8c96]">{currentStep.stageLabel}</span>
-              <span
-                className="font-mono text-[11px]"
-                style={{ color: STATUS_TEXT_COLOR[currentStep.statusTone] }}
-              >
-                {currentStep.statusText}
-              </span>
-            </div>
-            <p className="mt-1 font-sans text-[13.5px] leading-[1.5] text-[#8c8c96]">
-              {currentStep.summary}
-            </p>
-          </div>
-        ) : null}
-      </div>
+      <div className="mt-4 hidden xl:block">{inspectionDetail}</div>
+      {ARCHITECTURE_NODES.map((node) => (
+        <span key={node.id} id={`architecture-node-${node.id}`} hidden>
+          {node.boundary}. {node.roleSummary}
+        </span>
+      ))}
+      {PIPELINE_STAGES.map((stage) => (
+        <span key={stage.index} id={`architecture-stage-${stage.index}`} hidden>
+          {stage.title}. {stage.detail}
+        </span>
+      ))}
+      <span role="status" className="sr-only">
+        {announcement}
+      </span>
     </div>
   );
 }

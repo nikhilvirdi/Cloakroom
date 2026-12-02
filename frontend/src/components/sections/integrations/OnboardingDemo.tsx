@@ -224,7 +224,7 @@ export function OnboardingDemo() {
   };
 
   return (
-    <figure className="integration-demo" aria-label="Illustrative CloakKernel onboarding">
+    <figure className="integration-demo" aria-label="Illustrative Kernel onboarding">
       <div className="integration-toolbar">
         <div className="integration-controls" role="group" aria-label="MCP host examples">
           {HOSTS.map((option) => (
@@ -258,9 +258,7 @@ export function OnboardingDemo() {
 
       <div className="integration-meta">
         <p>Planned onboarding with synthetic host configurations</p>
-        <p className="integration-stage" role="status">
-          {stageAt(displayedTime)}
-        </p>
+        <p className="integration-stage">{stageAt(displayedTime)}</p>
       </div>
 
       <div ref={demoRef} className="integration-workbench">

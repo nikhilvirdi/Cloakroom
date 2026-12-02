@@ -1,12 +1,25 @@
 import { Menu, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { Link } from 'react-router';
+import { useEffect, useRef, useState } from 'react';
+import { Link, NavLink } from 'react-router';
 import {
+  CONTROL_ROOM_LINKS,
   CONTROL_ROOM_PATH,
   DOCS_URL,
   GITHUB_REPO_URL,
-  RESERVED_NAV_SECTIONS,
+  NAV_SECTIONS,
 } from '@/config/links';
+
+export interface NavbarControlRoomState {
+  readonly statusLabel: string;
+  readonly isLive: boolean;
+  readonly canSignOut: boolean;
+  readonly signingOut: boolean;
+  readonly onSignOut: () => void;
+}
+
+export interface NavbarProps {
+  readonly controlRoom?: NavbarControlRoomState;
+}
 
 function GitHubIcon() {
   return (
@@ -27,19 +40,37 @@ function GitHubIcon() {
   );
 }
 
-export function Navbar() {
+export function Navbar({ controlRoom }: NavbarProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!mobileOpen) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setMobileOpen(false);
+        menuButton.current?.focus();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [mobileOpen]);
+
+  const handleSectionClick = (href: string) => {
+    setMobileOpen(false);
+    const hashId = href.split('#')[1];
+    if (!hashId || window.location.pathname !== '/') return;
+    window.requestAnimationFrame(() => {
+      document.getElementById(hashId)?.scrollIntoView();
+    });
+  };
+
+  const handleBrandClick = () => {
+    setMobileOpen(false);
+    window.requestAnimationFrame(() => {
+      window.scrollTo({ top: 0 });
+    });
+  };
 
   return (
     <header className="sticky top-0 z-30 w-full border-b border-white/[0.08] bg-[#0a0a0a]">
@@ -47,38 +78,56 @@ export function Navbar() {
         aria-label="Primary navigation"
         className="flex h-[60px] w-full items-center justify-between gap-4 px-5 sm:px-6 lg:px-8 xl:px-10"
       >
-        {/* Left: Wordmark + Centre-left reserved navigation */}
-        <div className="flex min-w-0 items-center gap-10">
+        {/* Left: Wordmark and section navigation */}
+        <div className="flex min-w-0 items-center lg:gap-7 xl:gap-10">
           <Link
             to="/"
-            className="shrink-0 text-[15px] font-semibold tracking-[-0.025em] text-white transition-opacity hover:opacity-90"
+            onClick={handleBrandClick}
+            className="inline-flex shrink-0 items-center transition-opacity hover:opacity-90"
           >
-            Cloakroom
+            <img src="/logo.svg" alt="Redact" className="block aspect-[800/220] h-[21px] w-auto" />
           </Link>
 
-          <ul className="hidden items-center gap-7 md:flex">
-            {RESERVED_NAV_SECTIONS.map((item) => (
+          <ul className="hidden items-center lg:flex lg:gap-5 xl:gap-7">
+            {NAV_SECTIONS.map((item) => (
               <li key={item.label}>
-                <span
-                  role="link"
-                  aria-disabled="true"
-                  title={`${item.label} section is not yet available`}
-                  className="cursor-not-allowed text-[14px] font-normal text-[#71717a] select-none"
+                <Link
+                  to={item.href}
+                  onClick={() => handleSectionClick(item.href)}
+                  className="text-[14px] font-normal whitespace-nowrap text-[#a1a1aa] transition-colors hover:text-white"
                 >
                   {item.label}
-                </span>
+                </Link>
               </li>
             ))}
           </ul>
         </div>
 
-        {/* Right: GitHub, Docs, Open Control Room */}
-        <div className="hidden items-center gap-5 md:flex">
+        {/* Right: Operational routes, GitHub, Docs, and contextual Control Room action */}
+        <div className="hidden shrink-0 items-center lg:flex lg:gap-4 xl:gap-5">
+          <ul aria-label="Control Room" className="flex items-center lg:gap-4 xl:gap-5">
+            {CONTROL_ROOM_LINKS.map((item) => (
+              <li key={item.to}>
+                <NavLink
+                  to={item.to}
+                  end
+                  className={({ isActive }) =>
+                    `text-[14px] font-normal whitespace-nowrap transition-colors ${
+                      isActive ? 'text-white' : 'text-[#a1a1aa] hover:text-white'
+                    }`
+                  }
+                >
+                  {item.label}
+                </NavLink>
+              </li>
+            ))}
+          </ul>
+
           <a
             href={GITHUB_REPO_URL}
             target="_blank"
             rel="noopener noreferrer"
-            aria-label="Cloakroom on GitHub"
+            aria-label="Reduct on GitHub"
             className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[#a1a1aa] transition-colors hover:text-white"
           >
             <GitHubIcon />
@@ -88,54 +137,109 @@ export function Navbar() {
             href={DOCS_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-[14px] font-normal text-[#a1a1aa] transition-colors hover:text-white"
+            className="text-[14px] font-normal whitespace-nowrap text-[#a1a1aa] transition-colors hover:text-white"
           >
             Docs
           </a>
 
-          <Link
-            to={CONTROL_ROOM_PATH}
-            className="inline-flex h-8.5 items-center rounded-full bg-white px-4 text-[13px] font-medium tracking-[-0.01em] text-[#0a0a0a] transition-colors hover:bg-[#e4e4e7]"
-          >
-            Open Control Room
-          </Link>
+          {controlRoom ? (
+            <>
+              <span
+                role="status"
+                className={`text-[13px] font-normal whitespace-nowrap ${
+                  controlRoom.isLive ? 'text-[#a5d8ff]' : 'text-[#a1a1aa]'
+                }`}
+              >
+                {controlRoom.statusLabel}
+              </span>
+              {controlRoom.canSignOut ? (
+                <button
+                  type="button"
+                  onClick={controlRoom.onSignOut}
+                  disabled={controlRoom.signingOut}
+                  className="inline-flex h-8.5 cursor-pointer items-center rounded-full bg-white/[0.08] px-4 text-[13px] font-medium tracking-[-0.01em] whitespace-nowrap text-white transition-colors hover:bg-white/[0.14] disabled:cursor-default disabled:opacity-60"
+                >
+                  {controlRoom.signingOut ? 'Signing out…' : 'Sign out'}
+                </button>
+              ) : null}
+            </>
+          ) : (
+            <Link
+              to={CONTROL_ROOM_PATH}
+              className="inline-flex h-8.5 items-center rounded-full bg-white px-4 text-[13px] font-medium tracking-[-0.01em] whitespace-nowrap text-[#0a0a0a] transition-colors hover:bg-[#e4e4e7]"
+            >
+              Open Control Room
+            </Link>
+          )}
         </div>
 
-        {/* Mobile menu button */}
-        <button
-          type="button"
-          onClick={() => setMobileOpen((prev) => !prev)}
-          aria-expanded={mobileOpen}
-          aria-controls="mobile-primary-menu"
-          aria-label={mobileOpen ? 'Close navigation menu' : 'Open navigation menu'}
-          className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-md border border-white/[0.12] bg-[#121214] text-white transition-colors hover:border-white/25 md:hidden"
-        >
-          {mobileOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
-        </button>
+        {/* Mobile status + menu toggle */}
+        <div className="flex min-w-0 items-center gap-3 lg:hidden">
+          {controlRoom ? (
+            <span
+              role="status"
+              className={`max-w-[180px] truncate text-[12px] font-normal ${
+                controlRoom.isLive ? 'text-[#a5d8ff]' : 'text-[#a1a1aa]'
+              }`}
+            >
+              {controlRoom.statusLabel}
+            </span>
+          ) : null}
+
+          <button
+            ref={menuButton}
+            type="button"
+            onClick={() => setMobileOpen((prev) => !prev)}
+            aria-expanded={mobileOpen}
+            aria-controls="mobile-primary-menu"
+            aria-label={mobileOpen ? 'Close navigation menu' : 'Open navigation menu'}
+            className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-md border border-white/[0.12] bg-[#121214] text-white transition-colors hover:border-white/25"
+          >
+            {mobileOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+          </button>
+        </div>
       </nav>
 
       {/* Mobile navigation drawer */}
       {mobileOpen ? (
         <div
           id="mobile-primary-menu"
-          className="border-t border-white/[0.08] bg-[#0a0a0a] px-5 py-4 sm:px-6 md:hidden"
+          className="border-t border-white/[0.08] bg-[#0a0a0a] px-5 py-4 sm:px-6 lg:hidden"
         >
           <ul className="space-y-2.5 border-b border-white/[0.08] pb-4">
-            {RESERVED_NAV_SECTIONS.map((item) => (
-              <li key={item.label} className="flex items-center justify-between py-1">
-                <span
-                  role="link"
-                  aria-disabled="true"
-                  className="cursor-not-allowed text-[14px] text-[#71717a] select-none"
+            {NAV_SECTIONS.map((item) => (
+              <li key={item.label}>
+                <Link
+                  to={item.href}
+                  onClick={() => handleSectionClick(item.href)}
+                  className="block py-1 text-[14px] text-[#a1a1aa] transition-colors hover:text-white"
                 >
                   {item.label}
-                </span>
-                <span className="text-[11px] text-[#52525b]">Unavailable</span>
+                </Link>
               </li>
             ))}
           </ul>
 
           <div className="mt-4 flex flex-col gap-3">
+            <ul aria-label="Control Room" className="space-y-2.5">
+              {CONTROL_ROOM_LINKS.map((item) => (
+                <li key={item.to}>
+                  <NavLink
+                    to={item.to}
+                    end
+                    onClick={() => setMobileOpen(false)}
+                    className={({ isActive }) =>
+                      `block py-1 text-[14px] transition-colors ${
+                        isActive ? 'text-white' : 'text-[#a1a1aa] hover:text-white'
+                      }`
+                    }
+                  >
+                    {item.label}
+                  </NavLink>
+                </li>
+              ))}
+            </ul>
+
             <div className="flex items-center justify-between">
               <a
                 href={DOCS_URL}
@@ -150,7 +254,7 @@ export function Navbar() {
                 href={GITHUB_REPO_URL}
                 target="_blank"
                 rel="noopener noreferrer"
-                aria-label="Cloakroom on GitHub"
+                aria-label="Reduct on GitHub"
                 onClick={() => setMobileOpen(false)}
                 className="inline-flex items-center gap-2 text-[14px] text-[#a1a1aa] hover:text-white"
               >
@@ -159,13 +263,29 @@ export function Navbar() {
               </a>
             </div>
 
-            <Link
-              to={CONTROL_ROOM_PATH}
-              onClick={() => setMobileOpen(false)}
-              className="inline-flex h-10 w-full items-center justify-center rounded-full bg-white px-4 text-[13px] font-medium text-[#0a0a0a] transition-colors hover:bg-[#e4e4e7]"
-            >
-              Open Control Room
-            </Link>
+            {controlRoom ? (
+              controlRoom.canSignOut ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileOpen(false);
+                    controlRoom.onSignOut();
+                  }}
+                  disabled={controlRoom.signingOut}
+                  className="inline-flex h-10 w-full cursor-pointer items-center justify-center rounded-full bg-white/[0.08] px-4 text-[13px] font-medium text-white transition-colors hover:bg-white/[0.14] disabled:cursor-default disabled:opacity-60"
+                >
+                  {controlRoom.signingOut ? 'Signing out…' : 'Sign out'}
+                </button>
+              ) : null
+            ) : (
+              <Link
+                to={CONTROL_ROOM_PATH}
+                onClick={() => setMobileOpen(false)}
+                className="inline-flex h-10 w-full items-center justify-center rounded-full bg-white px-4 text-[13px] font-medium text-[#0a0a0a] transition-colors hover:bg-[#e4e4e7]"
+              >
+                Open Control Room
+              </Link>
+            )}
           </div>
         </div>
       ) : null}

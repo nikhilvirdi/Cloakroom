@@ -20,7 +20,7 @@ const FONT_SCALE = 0.78;
 const DEFAULT_COLORS = ['#1e3fd8', '#f6f8ff', '#a5d8ff', '#38bdf8'] as const;
 const DEFAULT_CHARACTERS = ' =+xX0S8#@';
 const EXTENDED_POOL = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ.:;-_=+*#%&@$<>/\\|~^?!()[]{}';
-const CLOAKROOM_KEYWORDS = [
+const REDUCT_KEYWORDS = [
   'KERNEL',
   'CLOAK',
   'VAULT',
@@ -407,7 +407,7 @@ vec4 glyphAt(vec2 px) {
   float usePool = step(0.16 - tone * 0.08, randPool);
   float index = mix(rampIndex, poolIndex, clamp(usePool, 0.0, 1.0));
 
-  // Embedded vertical Cloakroom keywords emerging and dissolving naturally in the grid
+  // Embedded vertical Reduct keywords emerging and dissolving naturally in the grid
   float kwLock = 0.0;
   for (int k = 0; k < 8; k++) {
     vec4 rect = uKeywordRects[k];
@@ -627,8 +627,8 @@ const buildAtlas = (
       extendedChars.push(ch);
     }
   }
-  // Ensure every letter from every Cloakroom keyword is always present in the atlas.
-  for (const word of CLOAKROOM_KEYWORDS) {
+  // Ensure every letter from every Reduct keyword is always present in the atlas.
+  for (const word of REDUCT_KEYWORDS) {
     for (const ch of word) {
       if (!seen.has(ch)) {
         seen.add(ch);
@@ -896,7 +896,7 @@ export function GradientASCII({
     let grainClock = 0;
     let raf = 0;
     let last = 0;
-    let visible = true;
+    let visible = false;
     let disposed = false;
     let ready = !parallel;
 
@@ -924,14 +924,14 @@ export function GradientASCII({
         }
       }
 
-      const candidates = CLOAKROOM_KEYWORDS.filter(
+      const candidates = REDUCT_KEYWORDS.filter(
         (word) =>
           !activeWords.has(word) && word.length <= MAX_KEYWORD_LEN && word.length + 6 <= rows,
       );
       const wordPool =
         candidates.length > 0
           ? candidates
-          : CLOAKROOM_KEYWORDS.filter((word) => word.length + 6 <= rows);
+          : REDUCT_KEYWORDS.filter((word) => word.length + 6 <= rows);
       const word = wordPool[Math.floor(Math.random() * wordPool.length)];
       if (!word) return null;
 
@@ -1366,10 +1366,10 @@ export function GradientASCII({
     };
 
     const onPointerMove = (event: PointerEvent) => {
-      if (!visible && settingsRef.current.shape === SHAPES.waves) return;
+      if (!visible || document.hidden || reduce) return;
       locate(event);
       const s = settingsRef.current;
-      if (!pointer.inside || !s.mouseInteraction || reduce) return;
+      if (!pointer.inside || !s.mouseInteraction) return;
       const head = trail[0];
       const gap = head ? Math.hypot(pointer.x - head.x, pointer.y - head.y) : Infinity;
       if (gap < TRAIL_STEP) return;
@@ -1390,10 +1390,10 @@ export function GradientASCII({
     };
 
     const onPointerDown = (event: PointerEvent) => {
-      if (!visible && settingsRef.current.shape === SHAPES.waves) return;
+      if (!visible || document.hidden || reduce) return;
       locate(event);
       const s = settingsRef.current;
-      if (!pointer.inside || !s.clickEffect || reduce) return;
+      if (!pointer.inside || !s.clickEffect) return;
       clicks.unshift({ x: pointer.x, y: pointer.y, age: 0 });
       if (clicks.length > MAX_CLICKS) clicks.pop();
       wake();

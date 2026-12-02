@@ -64,12 +64,12 @@
 }
 
 /* Preserve the Section 02 architecture visualization typography untouched */
-[aria-label='Interactive CloakKernel local deterministic execution architecture'],
-[aria-label='Interactive CloakKernel local deterministic execution architecture'] .font-sans {
+[aria-label='Interactive Kernel local deterministic execution architecture'],
+[aria-label='Interactive Kernel local deterministic execution architecture'] .font-sans {
   font-family: 'Inter Variable', 'Inter', sans-serif;
 }
 
-[aria-label='Interactive CloakKernel local deterministic execution architecture'] .font-mono {
+[aria-label='Interactive Kernel local deterministic execution architecture'] .font-mono {
   font-family: 'Geist Mono Variable', 'Geist Mono', monospace;
 }
 

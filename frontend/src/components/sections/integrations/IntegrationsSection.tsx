@@ -6,16 +6,16 @@ import './integrations.css';
 
 const INTEGRATION_PILLARS = [
   {
-    title: 'Keep your existing tools',
-    body: 'Continue using your MCP hosts and servers without modifying their underlying implementations.',
+    title: 'Downstream client pooling',
+    body: 'The daemon starts configured MCP servers on demand and reuses their client connections across isolated host sessions.',
   },
   {
-    title: 'One local daemon',
-    body: 'Route connected host sessions through a single deterministic execution kernel while maintaining session isolation.',
+    title: 'BM25 lexical retrieval',
+    body: 'The meta-tool façade searches an indexed tool catalog and returns matching definitions on demand to limit schema volume in the host context.',
   },
   {
-    title: 'Explicit tool trust',
-    body: 'Review tool bindings, schemas and permissions before establishing trusted execution paths.',
+    title: 'Recursive JSON Schema rewriting',
+    body: 'Host-facing schemas admit typed handles where supported. After payload hydration, Kernel validates the arguments against the original schema before dispatch.',
   },
 ] as const;
 
@@ -33,8 +33,8 @@ export function IntegrationsSection() {
               <svg width="7" height="8" viewBox="0 0 7 8" fill="none" aria-hidden="true">
                 <path d="M0 0L7 4L0 8V0Z" fill="#38bdf8" />
               </svg>
-              <span className="text-[11px] font-medium tracking-[0.14em] text-[#d4d4d8] uppercase">
-                CONNECT YOUR EXISTING WORKFLOW
+              <span className="text-[11px] font-medium tracking-[0.14em] text-[#d4d4d8]">
+                MCP integration
               </span>
             </div>
 
@@ -51,10 +51,9 @@ export function IntegrationsSection() {
               id="integrations-heading"
               className="text-[30px] leading-[1.15] font-normal tracking-[-0.03em] sm:text-[38px] lg:text-[48px]"
             >
-              <span className="text-white">One kernel. Every connected host.</span>{' '}
+              <span className="text-white">Connect MCP hosts through stdio</span>{' '}
               <span className="text-[#71717a]">
-                Cloakroom integrates with existing MCP workflows through a local execution layer,
-                without requiring modifications to host or server implementations.
+                with native passthrough or a meta-tool façade for on-demand discovery
               </span>
             </h2>
           </div>
@@ -98,7 +97,7 @@ export function IntegrationsSection() {
         <div className="relative z-10 grid grid-cols-1 px-5 py-28 sm:px-6 sm:py-32 lg:grid-cols-12 lg:gap-6 lg:px-8 lg:py-36 xl:px-10">
           <div className="lg:col-span-9 lg:col-start-4">
             <h3 className="text-[30px] leading-[1.15] font-normal tracking-[-0.03em] sm:text-[38px] lg:text-[48px]">
-              Bring control to your agent workflows.
+              Inspect the local execution ledger
             </h3>
             <div className="mt-7 flex flex-wrap items-center gap-3.5 sm:mt-8">
               <Link

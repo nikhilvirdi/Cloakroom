@@ -1,155 +1,161 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { useViewportMotion } from '@/hooks/useViewportMotion';
+import './policy-enforcement.css';
 
-type PolicyOutcome = 'ALLOW' | 'REQUIRE_APPROVAL' | 'HARD_DENY';
+type Approval = 'approaching' | 'waiting' | 'approved' | 'denied';
 
-interface PolicyScenario {
-  readonly outcome: PolicyOutcome;
-  readonly shortLabel: string;
-  readonly toolCall: string;
-  readonly contextTag: string;
-}
-
-const SCENARIOS: readonly PolicyScenario[] = [
-  {
-    outcome: 'ALLOW',
-    shortLabel: 'Allow',
-    toolCall: 'documents.read',
-    contextTag: 'LOCAL_CLOSED, trusted',
-  },
-  {
-    outcome: 'REQUIRE_APPROVAL',
-    shortLabel: 'Approval',
-    toolCall: 'mail_sender.send',
-    contextTag: 'EXTERNAL, [ACCT_1]',
-  },
-  {
-    outcome: 'HARD_DENY',
-    shortLabel: 'Deny',
-    toolCall: 'notes.export',
-    contextTag: 'OPEN_WORLD, tainted',
-  },
+const REQUESTS = [
+  { tool: 'docs.read', context: 'R0, trusted local', outcome: 'allow' },
+  { tool: 'mail.send', context: 'R4, trusted recipient', outcome: 'approval' },
+  { tool: 'web.fetch', context: 'Confidential, open world', outcome: 'hard-deny' },
 ] as const;
 
+const OUTCOMES = {
+  allow: { label: 'Allow', tone: 'text-[#38bdf8]' },
+  approval: { label: 'Require approval', tone: 'text-amber-300' },
+  'hard-deny': { label: 'Hard deny', tone: 'text-rose-400' },
+  approved: { label: 'Approved', tone: 'text-[#38bdf8]' },
+  denied: { label: 'Denied', tone: 'text-rose-400' },
+} as const;
+
+const ROW = 'grid grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,1fr)] items-center gap-x-2';
+const ACTION =
+  'h-6 cursor-pointer rounded-none bg-white/[0.06] px-2 text-[10.5px] text-[#d4d4d8] transition-colors hover:bg-white/[0.12] hover:text-white';
+
 export function PolicyEnforcementViz() {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const { isAnimating } = useViewportMotion(containerRef);
-  const [scenarioIdx, setScenarioIdx] = useState(0);
-  const [phase, setPhase] = useState<'incoming' | 'at_gate' | 'resolved'>('resolved');
-  const [manualLock, setManualLock] = useState(false);
+  const containerRef = useRef<HTMLElement>(null);
+  const approvalOutcomeRef = useRef<HTMLSpanElement>(null);
+  const { isAnimating, prefersReducedMotion } = useViewportMotion(containerRef);
+  const [approval, setApproval] = useState<Approval>('approaching');
+  const [sequence, setSequence] = useState(0);
 
-  useEffect(() => {
-    if (!isAnimating || manualLock) return undefined;
+  const awaitingDecision =
+    approval === 'waiting' || (approval === 'approaching' && prefersReducedMotion);
+  const hasDecision = approval === 'approved' || approval === 'denied';
 
-    const timer = window.setTimeout(
-      () => {
-        if (phase === 'incoming') {
-          setPhase('at_gate');
-        } else if (phase === 'at_gate') {
-          setPhase('resolved');
-        } else {
-          setPhase('incoming');
-          setScenarioIdx((prev) => (prev + 1) % SCENARIOS.length);
-        }
-      },
-      phase === 'incoming' ? 520 : phase === 'at_gate' ? 700 : 1900,
-    );
+  const decide = (decision: 'approved' | 'denied') => {
+    approvalOutcomeRef.current?.focus({ preventScroll: true });
+    setApproval(decision);
+  };
 
-    return () => window.clearTimeout(timer);
-  }, [isAnimating, manualLock, phase]);
-
-  useEffect(() => {
-    if (!manualLock) return undefined;
-    const resume = window.setTimeout(() => {
-      setManualLock(false);
-    }, 5500);
-    return () => window.clearTimeout(resume);
-  }, [manualLock, scenarioIdx]);
-
-  const current = SCENARIOS[scenarioIdx] ?? SCENARIOS[0];
-  if (!current) return null;
-
-  const isHardDeny = current.outcome === 'HARD_DENY';
-  const isApproval = current.outcome === 'REQUIRE_APPROVAL';
-
-  let packetLeft = '8%';
-  if (phase === 'at_gate') {
-    packetLeft = '44%';
-  } else if (phase === 'resolved') {
-    if (current.outcome === 'ALLOW') packetLeft = '88%';
-    else if (current.outcome === 'REQUIRE_APPROVAL') packetLeft = '47%';
-    else packetLeft = '37%';
-  }
+  const replay = () => {
+    approvalOutcomeRef.current?.focus({ preventScroll: true });
+    setApproval('approaching');
+    setSequence((previous) => previous + 1);
+  };
 
   return (
-    <div
+    <figure
       ref={containerRef}
-      className="relative flex h-[176px] flex-col rounded-none bg-[#0a0a0a] lg:h-[160px]"
+      aria-label="Selective Barrier simulation"
+      data-motion-running={isAnimating}
+      className="policy-barrier relative flex min-h-[176px] flex-col rounded-none bg-[#0a0a0a]"
     >
-      {/* Top call & monochrome scenario toggles */}
-      <div className="flex h-7 shrink-0 items-center justify-between gap-2">
-        <span className="truncate text-[10.5px] text-[#d4d4d8]">{current.toolCall}</span>
-        <div className="flex shrink-0 items-center gap-1" role="group" aria-label="Policy outcomes">
-          {SCENARIOS.map((item, idx) => {
-            const active = idx === scenarioIdx;
-            return (
-              <button
-                key={item.outcome}
-                type="button"
-                aria-pressed={active}
-                onClick={() => {
-                  setManualLock(true);
-                  setScenarioIdx(idx);
-                  setPhase('resolved');
-                }}
-                className={`cursor-pointer rounded-none px-1.5 py-0.5 text-[10.5px] leading-none transition-colors ${
-                  active
-                    ? 'bg-white/[0.1] text-white'
-                    : 'bg-transparent text-[#71717a] hover:text-[#d4d4d8]'
-                }`}
+      <div className={`${ROW} min-h-7 shrink-0 text-[10.5px] text-[#a1a1aa]`}>
+        <span>Tool request</span>
+        <span className="text-center">Policy barrier</span>
+        <span className="text-right">Outcome</span>
+      </div>
+
+      <div className="relative grid flex-1 grid-rows-3">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-white/45"
+        />
+        {REQUESTS.map((request) => {
+          const needsApproval = request.outcome === 'approval';
+          const packet = needsApproval
+            ? awaitingDecision
+              ? 'waiting'
+              : approval
+            : request.outcome;
+          const outcome = OUTCOMES[needsApproval && hasDecision ? approval : request.outcome];
+
+          return (
+            <div key={request.tool} className={`${ROW} min-h-10`}>
+              <div className="leading-[1.25]">
+                <div className="text-[10.5px] text-[#d4d4d8]">{request.tool}</div>
+                <div className="text-[10px] text-[#a1a1aa]">{request.context}</div>
+              </div>
+
+              <div key={sequence} className="relative" aria-hidden="true">
+                <span
+                  className={`policy-packet policy-packet--${packet}`}
+                  onAnimationEnd={
+                    packet === 'approaching'
+                      ? () =>
+                          setApproval((previous) =>
+                            previous === 'approaching' ? 'waiting' : previous,
+                          )
+                      : undefined
+                  }
+                />
+                {packet === 'hard-deny' || packet === 'denied' ? (
+                  <svg
+                    className={`policy-fragments policy-fragments--${packet}`}
+                    width="20"
+                    height="22"
+                    viewBox="0 0 20 22"
+                    fill="currentColor"
+                  >
+                    <rect x="16" y="3" width="2" height="2" />
+                    <rect x="9" y="9" width="2" height="2" />
+                    <rect x="4" y="14" width="2" height="2" />
+                    <rect x="13" y="18" width="2" height="2" />
+                  </svg>
+                ) : null}
+              </div>
+
+              <span
+                ref={needsApproval ? approvalOutcomeRef : undefined}
+                tabIndex={needsApproval ? -1 : undefined}
+                className={`justify-self-end text-right text-[10.5px] leading-tight font-medium ${outcome.tone}`}
               >
-                {item.shortLabel}
-              </button>
-            );
-          })}
-        </div>
+                {outcome.label}
+              </span>
+            </div>
+          );
+        })}
       </div>
 
-      {/* Execution gate track (neutral monochrome geometry, no rounded dots or glows) */}
-      <div className="flex flex-1 flex-col justify-center">
-        <div className="mb-2 flex items-center justify-between text-[10.5px] text-[#71717a]">
-          <span>Request</span>
-          <span>Policy gate</span>
-          <span>Execute</span>
-        </div>
-
-        <div className="relative flex h-5 items-center">
-          <div className="h-px w-full bg-white/15" />
-
-          <div
-            aria-hidden="true"
-            className="absolute top-1/2 left-1/2 h-4 w-px -translate-x-1/2 -translate-y-1/2 bg-white/45"
-          />
-
-          <span
-            aria-hidden="true"
-            style={{ left: packetLeft }}
-            className="absolute top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-none bg-white transition-all duration-500"
-          />
-        </div>
+      <div className="flex min-h-7 shrink-0 items-end justify-end gap-2">
+        {awaitingDecision ? (
+          <>
+            <button
+              type="button"
+              className={ACTION}
+              aria-label="Deny simulated mail request"
+              onClick={() => decide('denied')}
+            >
+              Deny
+            </button>
+            <button
+              type="button"
+              className={ACTION}
+              aria-label="Approve simulated mail request"
+              onClick={() => decide('approved')}
+            >
+              Approve
+            </button>
+          </>
+        ) : hasDecision ? (
+          <button
+            type="button"
+            className={ACTION}
+            aria-label="Replay policy simulation"
+            onClick={replay}
+          >
+            Replay
+          </button>
+        ) : null}
       </div>
-
-      {/* Decision output — semantic colour reserved strictly for outcome status text */}
-      <div className="flex h-7 shrink-0 items-center justify-between gap-2">
-        <span
-          className={`text-[10.5px] font-medium ${
-            isHardDeny ? 'text-rose-400' : isApproval ? 'text-amber-300' : 'text-[#38bdf8]'
-          }`}
-        >
-          {current.outcome}
-        </span>
-        <span className="truncate text-[10px] text-[#71717a]">{current.contextTag}</span>
-      </div>
-    </div>
+      <span role="status" className="sr-only">
+        {approval === 'approved'
+          ? 'You approved the mail request. It can proceed to execution.'
+          : approval === 'denied'
+            ? 'You denied the mail request. It stopped before execution.'
+            : ''}
+      </span>
+    </figure>
   );
 }

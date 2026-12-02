@@ -7,7 +7,7 @@ export interface ViewportMotionState {
 }
 
 export function useViewportMotion(ref: RefObject<HTMLElement | null>): ViewportMotionState {
-  const [isInView, setIsInView] = useState(true);
+  const [isInView, setIsInView] = useState(() => typeof IntersectionObserver === 'undefined');
   const [isDocumentVisible, setIsDocumentVisible] = useState(() =>
     typeof document === 'undefined' ? true : !document.hidden,
   );
@@ -26,7 +26,7 @@ export function useViewportMotion(ref: RefObject<HTMLElement | null>): ViewportM
       (entries) => {
         setIsInView(entries.some((entry) => entry.isIntersecting));
       },
-      { threshold: 0.08 },
+      { threshold: 0 },
     );
     observer.observe(element);
     return () => observer.disconnect();

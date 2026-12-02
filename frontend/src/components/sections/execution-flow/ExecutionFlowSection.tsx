@@ -7,24 +7,25 @@ interface PillarBlock {
 
 const EXPLANATORY_PILLARS: readonly PillarBlock[] = [
   {
-    title: 'Inspect every request',
-    body: 'Every tool call is parsed, classified and evaluated before execution begins. Cloakroom determines what the agent is trying to touch before anything reaches your system.',
+    title: 'Ports and adapters',
+    body: 'The hexagonal architecture keeps policy, the vault and downstream dispatch behind explicit interfaces. JSON-RPC crosses local IPC through a Unix domain socket or Windows named pipe.',
   },
   {
-    title: 'Approve what matters',
-    body: 'Sensitive, risky or irreversible actions pause for human review. Exact payloads, destinations and policy context are surfaced before execution is allowed.',
+    title: 'Exact-payload authorization',
+    body: 'Kernel can defer execution and return a pending reference to the host. The Control Room resolves approvals atomically and can batch eligible local R2 writes.',
   },
   {
-    title: 'Recover with confidence',
-    body: 'Execution is tracked with receipts, snapshots and mutation history. When supported, changes can be rolled back after verification instead of being blindly trusted.',
+    title: 'Tamper-evident audit trail',
+    body: 'The SQLite write-ahead log records dispatch before sending the call. Ledger signing uses Ed25519 over a SHA-256 hash chain built from canonical JSON.',
   },
 ] as const;
 
 export function ExecutionFlowSection() {
   return (
     <section
+      id="how-it-works"
       aria-labelledby="execution-flow-heading"
-      className="w-full bg-[#0a0a0a] pt-12 pb-20 sm:pt-14 sm:pb-24 lg:pt-16 lg:pb-28"
+      className="w-full scroll-mt-[60px] bg-[#0a0a0a] pt-12 pb-20 sm:pt-14 sm:pb-24 lg:pt-16 lg:pb-28"
     >
       <div className="w-full px-5 sm:px-6 lg:px-8 xl:px-10">
         {/* Upper Editorial Header Row */}
@@ -41,8 +42,8 @@ export function ExecutionFlowSection() {
               >
                 <path d="M0 0L7 4L0 8V0Z" fill="#38bdf8" />
               </svg>
-              <span className="text-[11px] font-medium tracking-[0.14em] text-[#d4d4d8] uppercase">
-                CONTROL THE EXECUTION FLOW
+              <span className="text-[11px] font-medium tracking-[0.14em] text-[#d4d4d8]">
+                Execution architecture
               </span>
             </div>
 
@@ -59,22 +60,21 @@ export function ExecutionFlowSection() {
               id="execution-flow-heading"
               className="text-[30px] leading-[1.15] font-normal tracking-[-0.03em] sm:text-[38px] lg:text-[48px]"
             >
-              <span className="text-white">From agent intent to controlled execution.</span>{' '}
+              <span className="text-white">A single daemon runs the nine-stage pipeline</span>{' '}
               <span className="text-[#71717a]">
-                Cloakroom inspects, authorizes and executes tool calls through a local kernel before
-                anything reaches your systems.
+                for independent MCP sessions forwarded by thin stdio shims
               </span>
             </h2>
           </div>
         </div>
 
         {/* Lower Split Row: Architecture Visualization Left (~80%) + Vertical Text Column Right (~20%) */}
-        <div className="mt-10 grid grid-cols-1 gap-10 lg:mt-12 lg:grid-cols-[minmax(0,1fr)_235px] lg:items-start lg:gap-8 xl:grid-cols-[minmax(0,1fr)_268px] xl:gap-10">
+        <div className="mt-10 grid grid-cols-1 gap-10 lg:mt-12 2xl:grid-cols-[minmax(0,1fr)_268px] 2xl:items-start">
           <div className="min-w-0">
             <ExecutionFlowDiagram />
           </div>
 
-          <div className="flex flex-col gap-7 lg:gap-8">
+          <div className="grid gap-7 md:grid-cols-3 2xl:grid-cols-1">
             {EXPLANATORY_PILLARS.map((item) => (
               <div key={item.title} className="min-w-0">
                 <h3 className="text-[15px] leading-snug font-medium tracking-[-0.01em] text-white">

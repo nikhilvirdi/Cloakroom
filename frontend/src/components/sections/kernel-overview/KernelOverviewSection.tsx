@@ -7,8 +7,9 @@ import { TransactionalExecutionViz } from './TransactionalExecutionViz';
 export function KernelOverviewSection() {
   return (
     <section
+      id="product"
       aria-labelledby="kernel-overview-heading"
-      className="w-full bg-[#0a0a0a] pt-20 pb-12 sm:pt-24 sm:pb-14 lg:pt-32 lg:pb-16"
+      className="w-full scroll-mt-[60px] bg-[#0a0a0a] pt-20 pb-12 sm:pt-24 sm:pb-14 lg:pt-32 lg:pb-16"
     >
       <div className="w-full px-5 sm:px-6 lg:px-8 xl:px-10">
         {/* Section header matching Neon reference proportion */}
@@ -25,8 +26,8 @@ export function KernelOverviewSection() {
               >
                 <path d="M0 0L7 4L0 8V0Z" fill="#38bdf8" />
               </svg>
-              <span className="text-[11px] font-medium tracking-[0.14em] text-[#d4d4d8] uppercase">
-                CONTROL AGENT EXECUTION
+              <span className="text-[11px] font-medium tracking-[0.14em] text-[#d4d4d8]">
+                Core capabilities
               </span>
             </div>
 
@@ -43,58 +44,72 @@ export function KernelOverviewSection() {
               id="kernel-overview-heading"
               className="text-[30px] leading-[1.15] font-normal tracking-[-0.03em] sm:text-[38px] lg:text-[48px]"
             >
-              <span className="text-white">More than an MCP gateway.</span>{' '}
+              <span className="text-white">Tool calls cross a local trust boundary</span>{' '}
               <span className="text-[#71717a]">
-                Cloakroom unifies transactional execution, human authorization, deterministic
-                policies, data minimization and tool integrity in a single local kernel.
+                where Kernel verifies definitions, authorizes dispatch and filters responses
               </span>
             </h2>
           </div>
         </div>
 
         {/* Five staggered visualizations bottom-aligned along a common baseline */}
-        <div className="mt-14 grid grid-cols-1 gap-y-12 md:grid-cols-2 md:gap-x-5 lg:mt-20 lg:grid-cols-5 lg:items-end lg:gap-x-4 xl:gap-x-5">
-          {/* Feature 1 — Transactional Execution (300px) */}
+        <div className="mt-14 grid grid-cols-1 gap-y-12 sm:grid-cols-2 sm:gap-x-6 lg:mt-20 lg:grid-cols-3 min-[90rem]:grid-cols-5 min-[90rem]:items-end min-[90rem]:gap-x-5">
+          {/* Transactional execution */}
           <div className="min-w-0">
             <p className="mb-4 text-[17px] leading-[1.3] font-normal text-[#787880] xl:text-[18px]">
-              <strong className="font-medium text-white">Transactional Execution.</strong> Execute
-              local mutations with verified snapshots and restore previous states when needed.
+              <strong className="mb-1 block font-medium text-white">
+                Transactional Execution &amp; Verified Rollback
+              </strong>
+              For supported R2 mutations, Kernel captures pre-state and verifies checksums before
+              and after restoration.
             </p>
             <TransactionalExecutionViz />
           </div>
 
-          {/* Feature 2 — Human Authorization (230px) */}
+          {/* Out-of-band authorization */}
           <div className="min-w-0">
             <p className="mb-4 text-[17px] leading-[1.3] font-normal text-[#787880] xl:text-[18px]">
-              <strong className="font-medium text-white">Human Authorization.</strong> Review
-              sensitive actions and their exact payloads before they execute.
+              <strong className="mb-1 block font-medium text-white">
+                Out-of-Band Authorization
+              </strong>
+              The loopback Control Room previews the hydrated payload. A single-use approval binds
+              its hash before dispatch.
             </p>
             <HumanAuthorizationViz />
           </div>
 
-          {/* Feature 3 — Policy Enforcement (160px) */}
+          {/* Information-flow control */}
           <div className="min-w-0">
             <p className="mb-4 text-[17px] leading-[1.3] font-normal text-[#787880] xl:text-[18px]">
-              <strong className="font-medium text-white">Policy Enforcement.</strong> Evaluate tool
-              calls against deterministic policies, data provenance and destination restrictions.
+              <strong className="mb-1 block font-medium text-white">
+                Deterministic Information-Flow Control
+              </strong>
+              Policy evaluates confidentiality, session taint, sink class and reversibility to
+              allow, require approval or deny.
             </p>
             <PolicyEnforcementViz />
           </div>
 
-          {/* Feature 4 — Data Minimization (350px) */}
+          {/* Session-bound pseudonymization */}
           <div className="min-w-0">
             <p className="mb-4 text-[17px] leading-[1.3] font-normal text-[#787880] xl:text-[18px]">
-              <strong className="font-medium text-white">Data Minimization.</strong> Replace
-              sensitive information with session-bound handles while keeping original values local.
+              <strong className="mb-1 block font-medium text-white">
+                Session-Bound Pseudonymization
+              </strong>
+              Detected sensitive values become typed handles. An encrypted local vault keeps the
+              original values for authorized hydration.
             </p>
             <DataMinimizationViz />
           </div>
 
-          {/* Feature 5 — Tool Integrity (120px) */}
-          <div className="min-w-0 md:col-span-2 lg:col-span-1">
+          {/* Structural pinning */}
+          <div className="min-w-0">
             <p className="mb-4 text-[17px] leading-[1.3] font-normal text-[#787880] xl:text-[18px]">
-              <strong className="font-medium text-white">Tool Integrity.</strong> Pin tool schemas
-              and bindings, detect unexpected changes and quarantine untrusted modifications.
+              <strong className="mb-1 block font-medium text-white">
+                Structural Pinning &amp; Drift Detection
+              </strong>
+              DriftWatch checks schema and binding hashes. Structural drift quarantines the tool
+              before dispatch.
             </p>
             <ToolIntegrityViz />
           </div>

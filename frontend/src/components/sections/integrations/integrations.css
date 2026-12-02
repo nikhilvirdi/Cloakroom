@@ -198,7 +198,7 @@
   margin-top: 12px;
 }
 
-@media (min-width: 820px) {
+@media (min-width: 960px) {
   .integration-workbench {
     grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
     gap: clamp(22px, 4vw, 70px);

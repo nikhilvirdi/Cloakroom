@@ -84,7 +84,7 @@ export function buildConfig(host: HostExample, wrapped: boolean) {
 function getTranscript(host: HostExample): readonly TerminalLine[] {
   return [
     { at: 0, kind: 'command', text: INSTALL_COMMAND },
-    { at: 1660, kind: 'output', text: 'Installed Cloakroom from this checkout.' },
+    { at: 1660, kind: 'output', text: 'Installed Reduct from this checkout.' },
     { at: BEATS.init, kind: 'command', text: 'cloak init' },
     {
       at: 3470,

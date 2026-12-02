@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useViewportMotion } from '@/hooks/useViewportMotion';
 
 interface IntegrityStage {
-  readonly key: 'verified' | 'drift' | 'mismatch' | 'quarantined' | 'review';
+  readonly key: 'verified' | 'drift' | 'mismatch' | 'quarantined' | 'review' | 'repinned';
   readonly statusLabel: string;
   readonly line: string;
   readonly digest: string;
@@ -51,6 +51,14 @@ const INTEGRITY_STAGES: readonly IntegrityStage[] = [
     actionLabel: 'Accept pin',
     tone: 'caution',
   },
+  {
+    key: 'repinned',
+    statusLabel: 'Pin accepted',
+    line: 'new digest pinned by operator',
+    digest: 'd41c..88b2',
+    actionLabel: 'Replay',
+    tone: 'verified',
+  },
 ] as const;
 
 export function ToolIntegrityViz() {
@@ -60,8 +68,8 @@ export function ToolIntegrityViz() {
   const [manualPaused, setManualPaused] = useState(false);
 
   useEffect(() => {
-    if (!isAnimating || manualPaused) return undefined;
-    const delayMs = stageIdx === 0 ? 2200 : stageIdx === 4 ? 2600 : 1650;
+    if (!isAnimating || manualPaused || stageIdx >= INTEGRITY_STAGES.length - 2) return undefined;
+    const delayMs = stageIdx === 0 ? 2200 : 1650;
     const timer = window.setTimeout(() => {
       setStageIdx((prev) => (prev + 1) % INTEGRITY_STAGES.length);
     }, delayMs);
@@ -69,12 +77,12 @@ export function ToolIntegrityViz() {
   }, [isAnimating, manualPaused, stageIdx]);
 
   useEffect(() => {
-    if (!manualPaused) return undefined;
+    if (!isAnimating || !manualPaused) return undefined;
     const resume = window.setTimeout(() => {
       setManualPaused(false);
     }, 5500);
     return () => window.clearTimeout(resume);
-  }, [manualPaused, stageIdx]);
+  }, [isAnimating, manualPaused, stageIdx]);
 
   const current = INTEGRITY_STAGES[stageIdx] ?? INTEGRITY_STAGES[0];
   if (!current) return null;
@@ -89,11 +97,11 @@ export function ToolIntegrityViz() {
   return (
     <div
       ref={containerRef}
-      className="relative flex h-[136px] flex-col justify-between rounded-none bg-[#0a0a0a] py-1 lg:h-[120px]"
+      className="relative flex min-h-[136px] flex-col justify-between rounded-none bg-[#0a0a0a] py-1"
     >
       {/* Tool name & plain semantic status text */}
-      <div className="flex h-6 shrink-0 items-center justify-between gap-2">
-        <span className="truncate text-[11px] text-white">inbox.list_messages</span>
+      <div className="flex min-h-6 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
+        <span className="text-[11px] [overflow-wrap:anywhere] text-white">inbox.list_messages</span>
         <span className={`shrink-0 text-[11px] font-medium ${statusTextColor}`}>
           {current.statusLabel}
         </span>
@@ -101,12 +109,14 @@ export function ToolIntegrityViz() {
 
       {/* Schema diff / hash mismatch readout */}
       <div className="flex flex-1 items-center py-1">
-        <div className="w-full truncate text-[10.5px] text-[#a1a1aa]">{current.line}</div>
+        <div className="w-full text-[10.5px] [overflow-wrap:anywhere] text-[#a1a1aa]">
+          {current.line}
+        </div>
       </div>
 
       {/* Digest & monochrome human review control */}
       <div className="flex h-7 shrink-0 items-center justify-between gap-2">
-        <span className="truncate text-[10px] text-[#71717a] tabular-nums">
+        <span className="text-[10px] [overflow-wrap:anywhere] text-[#71717a] tabular-nums">
           pin:{current.digest}
         </span>
         <button

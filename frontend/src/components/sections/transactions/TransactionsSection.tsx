@@ -7,16 +7,16 @@ interface ExplanatoryBlock {
 
 const RECOVERY_PILLARS: readonly ExplanatoryBlock[] = [
   {
-    title: 'Capture before execution',
-    body: 'Preserve the original state before an agent modifies a supported local resource.',
+    title: 'Pre-state snapshots',
+    body: 'Supported filesystem writes use copy-on-write snapshotting when available, with an AES-256-GCM encrypted copy as fallback. SQLite snapshots use the backup API.',
   },
   {
-    title: 'Verify before restoring',
-    body: 'Detect conflicting changes instead of overwriting external modifications.',
+    title: 'Conflict-aware restoration',
+    body: 'Kernel compares the live checksum to the recorded post-state. If they differ, a three-way report compares pre-state, post-state and current state before any restore.',
   },
   {
-    title: 'Recover deterministically',
-    body: 'Restore eligible mutations in reverse execution order and verify the recovered state.',
+    title: 'Verified LIFO rollback',
+    body: 'Kernel restores eligible mutations newest first and checks the restored state against the pre-state checksum. The WAL retains the execution history and records the compensation.',
   },
 ] as const;
 
@@ -41,8 +41,8 @@ export function TransactionsSection() {
               >
                 <path d="M0 0L7 4L0 8V0Z" fill="#38bdf8" />
               </svg>
-              <span className="text-[11px] font-medium tracking-[0.14em] text-[#d4d4d8] uppercase">
-                RECOVER WITH CONFIDENCE
+              <span className="text-[11px] font-medium tracking-[0.14em] text-[#d4d4d8]">
+                Transaction recovery
               </span>
             </div>
 
@@ -59,10 +59,9 @@ export function TransactionsSection() {
               id="transactions-heading"
               className="text-[30px] leading-[1.15] font-normal tracking-[-0.03em] sm:text-[38px] lg:text-[48px]"
             >
-              <span className="text-white">Execution with a way back.</span>{' '}
+              <span className="text-white">Snapshot-backed recovery</span>{' '}
               <span className="text-[#71717a]">
-                Supported local mutations are backed by pre-state snapshots, durable execution
-                receipts and a verified path to recovery.
+                reverses supported R2 mutations with checksum verification
               </span>
             </h2>
           </div>
@@ -73,15 +72,16 @@ export function TransactionsSection() {
           <div className="lg:col-span-9 lg:col-start-4">
             <div className="flex flex-col items-start gap-2">
               <span className="inline-block rounded-none bg-[#0d2137] px-3.5 py-1 font-heading text-[26px] leading-[1.15] font-normal tracking-[-0.03em] text-[#dceeff] sm:px-4 sm:py-1.5 sm:text-[34px] lg:text-[42px]">
-                Every change.
+                Supported mutations
               </span>
               <span className="inline-block rounded-none bg-[#0d2137] px-3.5 py-1 font-heading text-[26px] leading-[1.15] font-normal tracking-[-0.03em] text-[#dceeff] sm:px-4 sm:py-1.5 sm:text-[34px] lg:text-[42px]">
-                A way back.
+                Verified recovery
               </span>
             </div>
 
             <p className="mt-4 text-[13.5px] leading-[1.55] text-[#8c8c96] sm:text-[14.5px]">
-              Capture the original state. Execute the mutation. Verify the restoration.
+              If dispatch was recorded and the outcome is unknown, startup recovery marks it
+              uncertain and leaves the write unretried.
             </p>
           </div>
         </div>
