@@ -92,9 +92,9 @@ If the daemon is killed mid-call, the call is recovered as `UNCERTAIN` on restar
 | Class | Meaning | Behaviour |
 | --- | --- | --- |
 | `R0` | Pure read | Runs automatically in a clean session |
-| `R1` | Ephemeral scratch | Idempotent, low risk |
+| `R1` | Ephemeral, idempotent scratch | Defined; no pack tool uses it |
 | `R2` | Local, mutable | Snapshotted before the call, so it can be undone |
-| `R3` | Compensable by a declared inverse tool | |
+| `R3` | Compensable by a declared inverse tool | Defined; no pack tool uses it |
 | `R4` | Irreversible external effect | Always needs approval |
 
 Each tool also has a sink class (`LOCAL_CLOSED`, `LOCAL_DEVICE`, `OPEN_WORLD`, `EXTERNAL_RECIPIENT`) saying where its data can go. A tool's class comes from the user's bindings, curated bindings such as the pack's, or the server's annotations. A tool with no usable information is treated as `R4` to an open-world sink and asks for approval. The pack only uses `R0`, `R2` and `R4`.
@@ -353,7 +353,7 @@ The gateway fails closed when a cloak stage raises an error or the tripwire cont
 - A DriftWatch rewrite that avoids its keyword list is not detected as malicious, and an unaccepted change to a write tool is blocked, which can stop legitimate description changes until accepted.
 - Undo restores a file or database but not an external effect, and after `archive_document` it leaves the archived copy in place.
 - The metrics count HTTP requests to the Control Room, not tool calls made by an agent.
-- A real model is not needed to attack the gateway's assumptions; one model's resistance to five injections in a handful of runs shows nothing about other models.
+- One model's resistance to five injections in a handful of runs shows nothing about other models.
 - Only Windows has been verified.
 
 The full threat model is in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
