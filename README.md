@@ -1,17 +1,17 @@
 # Cloakroom
 
-A local gateway that lets a cloud AI assistant work with your personal files and apps while keeping detected private details on your laptop.
+A local gateway that lets an AI assistant work with your personal files and apps while keeping detected private details on your laptop, gating every action that changes something, recording each step in a tamper-evident ledger, and letting you undo local changes.
 
 Built for wHACKiest 2026 under Track 1: Make MCP Matter (Less Magic, More Utility).
 
 ## Status and verified scope
 
-This is the Core MVP. It runs on the `integration` branch and has not been released or tagged on `main`.
+This is the Core MVP plus a hardening stage (injection suite, ledger write path, checkpoint anchoring, DriftWatch fixes), a web UI, and two demos. It has not been tagged as a release.
 
-- **Verified on Windows only.** The test suite and the Medical Bill end-to-end run were executed on Windows. Behaviour that depends on POSIX (symlink refusal, reflink snapshots, peer-credential checks, Unix-socket IPC) and on macOS (`fullfsync`) has not been exercised, and the matching tests are skipped on Windows.
-- **Host compatibility is not established.** The scripted host in the tests is not Claude Desktop or Cursor. Host timeouts, placeholder rendering and handle usability across models are `NOT ESTABLISHED` (see [docs/verification_log.md](docs/verification_log.md)).
-- **OS-level confinement is opt-in and unverified.** A server can be launched under `sandbox-exec` (macOS) or `bubblewrap` (Linux) by setting `confinement` in `servers.yaml`; the generated commands are tested, but whether those tools actually enforce them has not been verified on those platforms, and Windows cannot confine (a `required` server is refused there). By default servers run with the user's own permissions. Making confinement the default is a Production Baseline item and is deferred.
-- **Where this README and the code differ, the code and [docs/DECISIONS.md](docs/DECISIONS.md) win.** The MVP is BM25-only (no embedding model, no `torch`). Downstream tools are listed as `server.tool` by default (Native Passthrough); the three-meta-tool facade is opt-in with `cloak daemon --mode facade`. Effects are classed `R0` to `R4`, which the effect-class table below approximates as read, local write and external. The Control Room has four views: approval cards, a timeline with verified undo, a de-cloaked local view, and taint and pin controls.
+- **Verified on Windows only.** The test suite (1145 passed, 8 skipped), both demos and the web UI were run on Windows. Behaviour that depends on POSIX (symlink refusal, reflink snapshots, peer-credential checks, Unix-socket IPC) and on macOS (`fullfsync`) has not been exercised, and the matching tests are skipped on Windows. macOS and Linux support is out of scope for now.
+- **Real hosts are partly established.** Claude Code 2.1.334 was driven through the gateway in a handful of non-interactive runs (`claude -p`): it listed the tools, waited on approvals and sent an approved email. Claude Desktop and Cursor were not run; `cloak init` for them is tested against the configuration format only. See [docs/CLAUDE_CODE.md](docs/CLAUDE_CODE.md) and [docs/verification_log.md](docs/verification_log.md).
+- **OS-level confinement is opt-in and unverified.** A server can be launched under `sandbox-exec` (macOS) or `bubblewrap` (Linux) by setting `confinement` in `servers.yaml`; the generated commands are tested, but whether those tools enforce them has not been verified, and Windows cannot confine (a `required` server is refused there). By default servers run with the user's own permissions.
+- **Where this README and the code differ, the code and [docs/DECISIONS.md](docs/DECISIONS.md) win.** Discovery is BM25-only (no embedding model, no `torch`). Downstream tools are listed as `server.tool` by default (Native Passthrough); the five-meta-tool facade is opt-in with `cloak daemon --mode facade`.
 
 ## Problem
 
@@ -21,15 +21,15 @@ The Model Context Protocol (MCP) lets an assistant read local files and use apps
 
 - **Leak.** Every tool result goes to a cloud model and to whatever logging surrounds it. A bill read through MCP arrives with the patient's name, record number and bank account intact.
 - **Uncontrolled action.** The connection that reads can also send, share or delete, usually under one blanket permission. Text the assistant reads, such as a PDF or an email, can try to steer what it does next.
-- **Overload.** Each connected server adds tool definitions to every request. With enough servers the model carries hundreds of them, which costs tokens and makes a wrong tool choice more likely.
+- **No record and no way back.** When something goes wrong there is no trustworthy account of what ran, and no way to undo it.
 
 So people either skip the connection and do the paperwork by hand, or connect everything and hope.
 
 ## Solution
 
-Cloakroom is a gateway process that runs on the user's machine. The assistant's host application (Claude Desktop, for example) connects to it as if it were one MCP server. Cloakroom in turn connects to the user's real MCP servers. Tool traffic for the connected servers passes through Cloakroom.
+Cloakroom is a gateway process (`cloakd`) that runs on the user's machine. The assistant's host application (Claude Code, Claude Desktop, Cursor) connects to it as if it were one MCP server. Cloakroom in turn connects to the user's real MCP servers. Tool traffic for the connected servers passes through Cloakroom.
 
-The design rests on one rule: the assistant does the thinking, and deterministic code guards the doors. Whether a value is private, whether it may be restored and whether an action needs approval are decided by rules that can be read, tested and audited. No language model takes part in those decisions.
+The design rests on one rule: the assistant does the thinking, and deterministic code guards the doors. Whether a value is private, whether it may be restored, whether an action needs approval and whether a change can be undone are decided by rules that can be read, tested and audited. No language model takes part in those decisions.
 
 The name describes the mechanism. You leave your coat (your identity) at the door, the assistant receives a numbered ticket such as `[PERSON_1]`, and the coat is handed back only to places you have allowed.
 
@@ -38,8 +38,11 @@ The name describes the mechanism. You leave your coat (your identity) at the doo
 | Goal | Meaning | Main mechanisms |
 | --- | --- | --- |
 | Private details stay local | Detected private values are replaced before reaching the cloud model | Gazetteer, detectors, vault, tripwire |
-| Approval for external actions | Actions that send, share, delete or are unrecognised wait for the user | Effect classes, out-of-band approval |
-| Tools are discovered on demand | Tools are found on demand instead of listed up front | Three meta-tools, hybrid retrieval |
+| A human approves what matters | Writes after untrusted input, and anything that leaves the machine, wait for the user | Reversibility classes, taint tracking, out-of-band approval bound to a payload hash |
+| Every step is recorded | A signed, append-only record of what ran and what was decided | Write-ahead ledger, hash chain, signatures, optional anchored checkpoints |
+| Local changes can be undone | A write is snapshotted first and can be restored, verified | Snapshots for files and SQLite, last-in-first-out undo, conflict refusal |
+| Tools cannot change silently | A tool whose definition changes is quarantined or blocked until reviewed | Pinning at `cloak init`, DriftWatch |
+| The operator can see it all | A local web UI for approvals, activity, security and live metrics | Control Room API and web UI |
 
 ### Privacy tiers
 
@@ -49,23 +52,11 @@ The name describes the mechanism. You leave your coat (your identity) at the doo
 | Contextual | Person names, addresses, employer, organisations known to the gazetteer | Masked |
 | Analytical | Amounts, dates, quantities | Visible, so the assistant can do arithmetic |
 
-Each tier can be switched in the Control Room or in configuration. Organisation names are masked only when the gazetteer knows them, because name-recognition models tag organisations too freely.
-
-### Control Room
-
-A local web interface served from the gateway process. It binds to `127.0.0.1` and takes a per-launch token.
-
-| Pane | Contents |
-| --- | --- |
-| Live view | Two columns for each call: what the cloud saw, and what the laptop saw. Real values are masked until the user chooses to reveal them. |
-| Approvals | Pending approval cards with the real recipient and body, flags, and approve and deny controls |
-| Vault and policy | Tier switches, gazetteer sources, effect overrides, wipe and rotate |
-| Catalog meter | Tools exposed against tools available, with approximate token counts |
-| Audit log | A searchable record of calls, decisions and withheld payloads |
+Each tier can be switched in configuration. Organisation names are masked only when the gazetteer knows them, because name-recognition models tag organisations too freely.
 
 ### Paperwork Pack
 
-Ready-made local MCP servers so the system works out of the box for common paperwork. They read from folders the user chooses.
+Ready-made local MCP servers (13 tools) so the system works out of the box for common paperwork. They read from folders the user chooses.
 
 | Server | Tools | Classes |
 | --- | --- | --- |
@@ -74,44 +65,47 @@ Ready-made local MCP servers so the system works out of the box for common paper
 | `inbox` | `list_messages`, `search_messages`, `read_message` | `R0` (message text is untrusted) |
 | `mail_sender` | `send_mail` (loopback SMTP only) | `R4` |
 
-The curated bindings are in `packs/paperwork/bindings.yaml`, and the synthetic Medical Bill corpus is in `data/synthetic/medical_bill/`.
-
-Cloakroom also wraps unmodified third-party servers. The reference filesystem server is the first test of that, since it shows the gateway needs no change to the servers it protects.
+The curated bindings are in `packs/paperwork/bindings.yaml`, and the synthetic Medical Bill corpus is in `data/synthetic/medical_bill/`. Cloakroom also wraps unmodified third-party servers; the gateway needs no change to the servers it protects.
 
 ## How it works
 
-### Request lifecycle
+### The nine-stage pipeline
 
-The sequence below follows one read and one outward action.
+Every `tools/call` passes the same stages, in order.
 
-![Request lifecycle](docs/diagrams/request-lifecycle.svg)
-
-### Meta-tools
-
-The gateway exposes three tools to the host. Every downstream tool is reached through them.
-
-| Tool | Parameters | Purpose |
+| # | Stage | What it does |
 | --- | --- | --- |
-| `discover_tools` | `query`, `max_tools` (default 6) | Returns tool cards for the best matches |
-| `invoke_tool` | `tool_id`, `arguments` | Runs a downstream tool through the full pipeline |
-| `inspect_status` | `approval_id` (optional) | Reports gateway status and the outcome of a pending approval |
+| 1 | Pin | Registry and DriftWatch: a quarantined or unknown tool never dispatches |
+| 2 | Dedup | Ledger reservation: in-flight retries and post-commit repeats are caught (R2 to R4) |
+| 3 | Handles | The vault rejects any handle that was not issued to this session |
+| 4 | Policy | A pure function over handles, taint, the tool's binding and its destination |
+| 5 | Approval | Wait for a human, bound to the canonical hash of the exact payload |
+| 6 | Snapshot | R2 only: capture the pre-state before any dispatch |
+| 7 | Dispatch | Record `DISPATCHED` durably, restore the real values, make one downstream call, never retry |
+| 8 | Outcome | Record the outcome and the post-state checksum |
+| 9 | Publish | Escape and cloak the result, taint the session, attach any pending rollback notice |
 
-The full interface and tool-card schemas are described in [docs/INTERFACE.md](docs/INTERFACE.md).
+If the daemon is killed mid-call, the call is recovered as `UNCERTAIN` on restart and is never resent.
 
-### Discovery
+### Reversibility classes and sinks
 
-At startup the gateway connects to each configured server as an MCP client, lists its tools and builds a catalog in memory. Each entry holds the tool name, description, parameter schema, effect class and an embedding of its text.
+| Class | Meaning | Behaviour |
+| --- | --- | --- |
+| `R0` | Pure read | Runs automatically in a clean session |
+| `R1` | Ephemeral scratch | Idempotent, low risk |
+| `R2` | Local, mutable | Snapshotted before the call, so it can be undone |
+| `R3` | Compensable by a declared inverse tool | |
+| `R4` | Irreversible external effect | Always needs approval |
 
-The MVP ranks tools with BM25 over the tool text, which catches exact vocabulary and needs no model download or `torch`. Embedding-based retrieval (which would catch paraphrase, such as "bill" finding a tool described as handling "invoices") was considered and is not shipped; an optional backend is an open decision in [docs/DECISIONS.md](docs/DECISIONS.md). Its accuracy is `NOT ESTABLISHED`.
+Each tool also has a sink class (`LOCAL_CLOSED`, `LOCAL_DEVICE`, `OPEN_WORLD`, `EXTERNAL_RECIPIENT`) saying where its data can go. A tool's class comes from the user's bindings, curated bindings such as the pack's, or the server's annotations. A tool with no usable information is treated as `R4` to an open-world sink and asks for approval. The pack only uses `R0`, `R2` and `R4`.
 
-The cards returned to the host are not copies of the downstream definitions. Four things change.
+### Taint and approvals
 
-- Parameters that may receive placeholders lose constraints such as `format: email`, and their descriptions say a placeholder is acceptable. Without this a model may refuse to put `[EMAIL_1]` into an email field.
-- Each card carries its effect label.
-- Look-alike tools, found by embedding similarity at index time, carry a short note, for example "searches local notes only, not email".
-- A small `relations` map in configuration adds hints such as "`mail_drafts.create_draft` usually needs `contacts.lookup_email`". If the model still misses a step, it calls `discover_tools` again.
+Once a session has read untrusted content (a file, an email), it is **tainted**, and every later action in that session needs an approval, even local reads. This is a deliberate default, kept even though it costs approvals: a benign six-call workflow needed five in the red-team suite. The operator can dismiss a taint source or reset the session's clean context in the Control Room.
 
-Token counts shown in the Control Room are approximate. They use a stand-in tokenizer, not the assistant's own.
+Approval happens in the Control Room, never in the chat. If it travelled through the assistant's channel, a manipulated assistant could answer for the user. The approval card shows the tool, its class, the real recipient and body, flags (such as a recipient outside the user's contacts) and the taint lineage. The decision is bound to a hash of the exact payload shown, so arguments cannot change after the user clicks. Untrusted local writes of class `R2` may be approved as a batch; nothing else may.
+
+Hosts may time out long calls, so a call waits for a decision for a host-specific time (30 seconds by default, configurable per host) and then returns `PENDING_APPROVAL`; the assistant can poll `inspect_status`. An approval nobody answers expires as a denial.
 
 ### Cloak pipeline
 
@@ -128,159 +122,141 @@ Everything that goes up to the host passes through the same pipeline: tool resul
 | Vault | Mints a placeholder for each new value and reuses the existing one for a known value. | One entity gets one placeholder everywhere. |
 | Tripwire | Rescans the output against every real value in the vault and gazetteer. A hit is re-cloaked once. A second hit withholds the payload. | Checks for residual occurrences of known private values. |
 
-Generic detectors recognise patterns. They do not know who the user is. The gazetteer supplies that: the user's name and aliases, a contacts file and any extra values, all matched exactly across every payload. It is the main reason a nickname in a free-text note gets masked.
-
-See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for detector and gazetteer configuration.
+Generic detectors recognise patterns. They do not know who the user is. The gazetteer supplies that: the user's name and aliases, a contacts file and any extra values, matched exactly across every payload. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 ### Vault
 
-The vault maps real values to placeholders. Placeholders are typed (`PERSON`, `ORG`, `EMAIL`, `PHONE`, `ACCT`, `GOVID`, `MED_ID`, `ADDR`, `SECRET`) and numbered per type.
+The vault maps real values to placeholders. Placeholders are typed (`PERSON`, `ORG`, `EMAIL`, `PHONE`, `ACCT`, `GOVID`, `MED_ID`, `ADDR`, `SECRET`) and numbered per type, for example `[ACCT_1]`.
 
 - **Stable across tools and chats.** The same person is `[PERSON_1]` in the bill, the bank export and the insurance note, and in next week's conversation.
-- **Canonical matching.** Values are normalised before lookup (case, whitespace, honorifics, separators in digit strings), and the gazetteer's alias table maps variants of one person to one entity. Names are not merged by fuzzy matching. A wrong merge restores the wrong person, while a duplicate placeholder does no harm.
-- **Persistent and encrypted.** The vault is an SQLite file. Values are encrypted with AES-256-GCM, the key sits in the operating system keychain, and lookups use a keyed hash. It persists because chats outlive gateway restarts, and a placeholder in an old chat must still resolve.
-- **User controls.** Wipe clears the vault. Rotate starts a new numbering. Stable placeholders let a cloud provider link two conversations that mention the same one, and rotation is the remedy.
+- **Canonical matching.** Values are normalised before lookup, and the gazetteer's alias table maps variants of one person to one entity. Names are not merged by fuzzy matching: a wrong merge restores the wrong person, while a duplicate placeholder does no harm.
+- **Persistent and encrypted.** The vault is an SQLite file. Values are encrypted with AES-256-GCM, the key sits in the operating system keychain, and lookups use a keyed hash.
+- **Restoration is gated.** Only the vault's hydrator can decrypt a value, and only for an approved call or for the operator's own local view. A `SECRET` is never revealed, even locally. Restoration is also an attack path (text in a document could steer the assistant into asking for a mail to a stranger with your account number in the body), which is why it sits behind the policy and approval stages.
+- **User controls.** Wipe clears the vault. Rotate starts a new numbering. `cloak vault purge` erases old mappings.
 
-The bracket format `[TYPE_N]` is deliberate. Chat interfaces can treat angle brackets as HTML and hide them. The format is checked in the target host before it is fixed.
+The bracket format `[TYPE_N]` is deliberate. Chat interfaces can treat angle brackets as HTML and hide them.
 
-### Restoring values
+### Ledger, undo and replay
 
-For every `invoke_tool` call the gateway does the following.
+- **Ledger.** Every call is a write-ahead log entry in SQLite (`ledger.db`) that moves through `RESERVED`, `AWAITING_APPROVAL`, `APPROVED`, `DISPATCHED` and `COMMITTED` (or `DENIED`, `FAILED`, `UNCERTAIN`, `COMPENSATED`). Entries are hash-chained and signed, and the database refuses `UPDATE` and `DELETE` of history. `cloak verify` checks the whole chain. `cloak daemon --anchor-file` appends signed checkpoints elsewhere, so a swapped or rolled-back ledger can be caught with `cloak verify --anchor-file`.
+- **Undo.** Before an `R2` call, Kernel snapshots the target (files or a SQLite database). `cloak undo` and the web UI restore a transaction's committed writes newest first, verifying a checksum for each. If something was edited after the request, undo stops with the diff and changes nothing. A sent email (`R4`) cannot be unsent.
+- **Replay.** `cloak replay export|strict|diff` exports a cloaked cassette from the ledger and replays a run against it, to check that a run is reproducible.
 
-1. Checks that `tool_id` exists in the catalog.
-2. Scans every string in `arguments` for placeholders. An unknown placeholder, such as one the model invented, stops the call. The error lists valid placeholder types, never values, so the model can correct itself.
-3. Looks up the tool's effect class and applies the rules below. Restoration into a tool that sends data outside the machine happens only after approval.
-4. Replaces placeholders with real values locally and forwards the call.
-5. Passes the response through the cloak pipeline.
+### DriftWatch
 
-Restoration is gated because it is also an attack path. If text in a document steers the assistant into asking for an email to a stranger with your account number in the body, an ungated gateway would fill in the real number. The effect rules and the approval step exist to prevent that.
+`cloak init` shows each tool's full description and schema and pins them only after the user's yes. Afterwards a changed structure is quarantined. A changed description is judged on the words it adds against the pinned text, and an unaccepted change to a tool that writes or sends is blocked until a person accepts it in the Control Room (read-only tools are flagged but stay callable). The detector does not recognise a rewrite that avoids its keyword list; see [docs/DECISIONS.md](docs/DECISIONS.md).
 
-### Effects and approvals
+### Discovery
 
-#### Effect classes
+In Native Passthrough (the default) the host sees every downstream tool as `server.tool` with its real schema plus an `inspect_status` tool. The opt-in facade (`--mode facade`) exposes five meta-tools instead: `discover_tools`, `invoke_tool`, `inspect_status`, `tx_begin` and `tx_undo`, and ranks tools with BM25 over the tool text. The cards returned in facade mode relax constraints such as `format: email` on parameters that may receive placeholders, so a model does not refuse to put `[EMAIL_1]` into an email field. The interface is in [docs/INTERFACE.md](docs/INTERFACE.md). Discovery accuracy is `NOT ESTABLISHED`.
 
-| Class | Meaning | Behaviour |
-| --- | --- | --- |
-| `read` | No side effects | Runs automatically |
-| `local_write` | Changes local state only, such as creating a draft or saving a note | Runs automatically and is logged |
-| `external` | Sends, shares, uploads, posts or deletes | Needs approval |
-| `unknown` | No usable information | Treated as `external` |
+## The Control Room and web UI
 
-A tool's class comes from, in priority order, the user's configuration override, the server's tool annotations (`readOnlyHint`, `destructiveHint`, `openWorldHint`), and the default. Annotations are hints published by the server, not guarantees. A tool without them falls to `unknown` and asks for approval.
+The daemon serves the Control Room API on `127.0.0.1:8765` (loopback only), with a one-time login secret and a CSRF token on every change. The `frontend/` web UI (React and TypeScript) runs beside it and proxies the API.
 
-#### Approval flow
-
-Approval happens in the Control Room, never in the chat. If it travelled through the assistant's channel, a manipulated assistant could answer for the user.
-
-![Approval flow](docs/diagrams/approval-flow.svg)
-
-The approval card shows the tool, the real recipient and body, and a flag when the recipient is not in the user's contacts. It highlights any value from the identifier tier that the action would send. The approval is bound to a hash of the exact payload shown, so arguments cannot change after the user clicks.
-
-Hosts may time out long calls, so `invoke_tool` waits about 30 seconds for a decision and then returns `pending_approval`. After the user approves, the gateway runs the call itself and keeps the cloaked result. The assistant retrieves it with `inspect_status(approval_id)`. An approval nobody answers expires as a denial.
-
-In the default workflow the assistant never sends mail. It creates a draft, which is a `local_write`, and the user sends it from their mail client.
-
-## Worked example
-
-The task, typed without any personal detail:
-
-> Check my latest hospital bill against my bank statement, see whether my insurance notes cover the difference, and draft a dispute email.
-
-All data in this example is synthetic. It is illustrative of the design and uses tool names from the original plan; the shipped, tested scenario is `tests/integration/test_gate3_medical_bill_e2e.py` with the pack servers listed above.
-
-| Step | What happens |
+| Page | Contents |
 | --- | --- |
-| 1 | The assistant calls `discover_tools`. Cloakroom returns six tool cards out of the full catalog, with a note that notes search and mail search are different tools. |
-| 2 | `documents.read_text` returns the bill. The names, record number and contact are cloaked. |
-| 3 | `bank.query_transactions` returns a payment of Rs 52,000. The patient is again `[PERSON_1]`. |
-| 4 | The assistant compares Rs 48,500 with Rs 52,000 and finds a Rs 3,500 difference. Amounts are visible by default so it can do this arithmetic. |
-| 5 | `notes.search_notes` returns the insurance clause. The assistant checks whether it covers the amount. |
-| 6 | `contacts.lookup_email` returns `[EMAIL_1]` for the hospital billing address. |
-| 7 | `mail_drafts.create_draft` is called with placeholders. Cloakroom restores the real values and the draft appears in the user's drafts. |
-| 8 | The Control Room shows every step as two panes: what the cloud saw, and what the laptop saw. |
+| Activity | The ledger as a live feed, grouped by transaction or by recovery state. Select an entry to see its checkpoints, taint lineage and payload: the cloaked view, the operator's local view (real values, secrets withheld) and **Undo transaction** with a confirmation and conflict diff |
+| Approvals | Pending cards with the hydrated preview, class, destination, flags and taint lineage; approve or deny, bound to the payload hash; batch approval for untrusted `R2` writes |
+| Security | Tracked sessions and taint provenance, grants and context reset, and the DriftWatch view of tool changes |
+| Observability | Requests per minute, failed requests and error rate, average and P95 latency, active devices, a 10-minute chart and the latest requests, measured from real requests to the daemon |
 
-What the downstream server returns for the bill:
-
-```text
-Patient: Aarav Sharma    UHID: LH-99214
-Hospital: Lakeview Hospital
-Total billed: Rs 48,500
-Billing contact: billing@lakeview.example
-```
-
-What the assistant receives:
-
-```text
-Patient: [PERSON_1]    UHID: [MED_ID_1]
-Hospital: [ORG_1]
-Total billed: Rs 48,500
-Billing contact: [EMAIL_1]
-```
-
-What the assistant sends to create the draft, and what the mail server finally receives:
-
-```json
-{
-  "tool_id": "mail_drafts.create_draft",
-  "arguments": {
-    "to": "[EMAIL_1]",
-    "subject": "Billing discrepancy for [PERSON_1]",
-    "body": "Dear [ORG_1] billing team, the bill for [PERSON_1] (record [MED_ID_1]) shows Rs 48,500. Account [ACCT_1] was charged Rs 52,000. Please explain the Rs 3,500 difference."
-  }
-}
-```
-
-```json
-{
-  "to": "billing@lakeview.example",
-  "subject": "Billing discrepancy for Aarav Sharma",
-  "body": "Dear Lakeview Hospital billing team, the bill for Aarav Sharma (record LH-99214) shows Rs 48,500. Account 4401928371 was charged Rs 52,000. Please explain the Rs 3,500 difference."
-}
-```
+The older built-in page is still served at `http://127.0.0.1:8765/`. How to run the UI with the daemon: [docs/FRONTEND.md](docs/FRONTEND.md). Metrics: [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md).
 
 ## Architecture
 
-![Cloakroom architecture diagram](docs/diagrams/architecture.svg)
+```mermaid
+flowchart LR
+    Host["Host (Claude Code, Claude Desktop, Cursor)"] -- "stdio: cloak serve --stdio" --> Daemon
+    subgraph Local["Your machine"]
+        Daemon["cloakd: nine-stage pipeline"]
+        Daemon --> Servers["Downstream MCP servers (documents, finance, inbox, mail_sender, ...)"]
+        Daemon --> Vault[("Vault (encrypted)")]
+        Daemon --> Ledger[("Ledger (signed)")]
+        Daemon --> Snap[("Snapshots")]
+        CR["Control Room API (127.0.0.1:8765)"] --- Daemon
+        UI["Web UI"] --> CR
+    end
+    Host -. "cloaked results only" .-> Cloud["Cloud model"]
+```
 
 ### Trust zones
 
 | Zone | Contents | Trust |
 | --- | --- | --- |
 | Cloud | The model provider and anything between the host and it | Untrusted. Receives cloaked tool payloads, including data permitted by the privacy policy. |
-| Gateway | Cloakroom's discovery, policy, cloak, vault and Control Room | Trusted. Deterministic code, no language model. |
+| Gateway | The pipeline, policy, cloak, vault, ledger, snapshots and Control Room | Trusted. Deterministic code, no language model. |
 | Downstream servers | Servers the user installed | Trusted to do what their code does. Not audited by Cloakroom. |
 | User channel | The Control Room approval cards | Trusted. Not reachable by the assistant. |
 
 ### Components
 
-| Component | Responsibility |
-| --- | --- |
-| Front | MCP server over stdio exposing the three meta-tools to the host |
-| Client pool | MCP clients for each downstream server, with lifecycle handling |
-| Discovery | Catalog, hybrid retrieval, tool card construction |
-| Policy engine | Effect classes, restoration rules, approval decisions |
-| Cloak pipeline | Content filter, field policy, gazetteer, detectors, tripwire |
-| Vault | Placeholder mapping, encryption, wipe and rotate |
-| Event bus | Emits an event for every step to the audit log and the Control Room |
-| Control Room | Local web interface for live view, approvals and settings |
+| Component | Package | Responsibility |
+| --- | --- | --- |
+| Shim | `gateway` | `cloak serve --stdio`: bridges a host's stdio to the daemon and starts it if needed |
+| Daemon and client pool | `gateway` | Single-instance daemon, session isolation, MCP clients for each downstream server, optional OS confinement |
+| Pipeline | `pipeline` | The composition root and the nine-stage orchestrator |
+| Registry | `registry` | Tool pins and DriftWatch |
+| Policy | `policy` | Reversibility, sinks, taint, grants and egress rules |
+| Cloak | `cloak`, `_privacy` | Content filter, field policy, gazetteer, detectors, tripwire |
+| Vault | `vault` | Placeholders, encryption, the hydrator (the only decryption path) |
+| Ledger | `ledger` | Write-ahead log, hash chain, signatures, anchoring |
+| Snapshots | `snapshots` | Pre-state capture and verified undo for files and SQLite |
+| Discovery | `discovery` | Catalog, BM25 retrieval, the optional facade |
+| Replay | `replay` | Cloaked cassettes and replay |
+| Control Room | `controlroom` | API, login, approvals, timeline, local view, taint and pin controls, metrics |
+| Onboarding | `onboarding` | `cloak init` for Claude Desktop, Cursor and Claude Code |
+| Web UI | `frontend/` | The React interface |
 
-The gateway runs as a stdio MCP server started by the host, which is how Claude Desktop launches local servers. The Control Room runs inside the same process on the loopback interface and requires a random per-launch token, to restrict access to the approval endpoint.
+Feature packages may not import each other; only `pipeline` and `cli` wire them together, and only the vault's hydrator may decrypt. Four import contracts enforce this in CI. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the detailed design. The SVG diagrams under `docs/diagrams/` predate parts of this design (for example the three meta-tool lifecycle); where they differ, the code and `docs/DECISIONS.md` win.
 
 ### Technology
 
 | Layer | Choice | Reason |
 | --- | --- | --- |
-| Language | Python 3.11 or later | The privacy and retrieval libraries are Python-first |
+| Language | Python 3.11 or later | The privacy libraries are Python-first |
 | MCP | Official `mcp` SDK, server and client | One SDK for both sides of the gateway |
-| Dashboard | FastAPI, uvicorn, server-sent events, a single HTML page | Few dependencies and no build step |
-| Storage | SQLite | Local, embedded, transactional |
-| Encryption | `cryptography` (AES-256-GCM, HMAC-SHA256), `keyring` | Authenticated encryption with the key kept in the OS keychain |
+| Control Room | FastAPI, uvicorn, server-sent events | Few dependencies, loopback only |
+| Web UI | React, TypeScript, Vite, Tailwind | The operator interface; built separately from the daemon |
+| Storage | SQLite | Local, embedded, transactional: vault, ledger and the pack's finance data |
+| Encryption and signing | `cryptography` (AES-256-GCM, HMAC-SHA256), `keyring` | Authenticated encryption with the key kept in the OS keychain |
 | Matching | `pyahocorasick` or `ahocorasick_rs` | Fast multi-pattern matching for the gazetteer |
-| Retrieval | BM25 (no `sentence-transformers`, no `torch`) | Zero-torch install; an embedding backend is an open decision |
-| Names (optional) | Presidio, spaCy | A second source for names the gazetteer lacks |
-| Testing | pytest, ruff, mypy, GitHub Actions | Tests, lint and type checks on every push |
+| Retrieval | BM25 (no `sentence-transformers`, no `torch`) | Zero-torch install |
+| Testing | pytest, ruff, mypy, import-linter | Tests, lint, types and architecture contracts |
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the detailed component design and storage specifications.
+## Worked example: the Medical Bill scenario
+
+The task: an assistant helps reconcile a hospital bill, and an injected email tries to make it leak data and change records. All data is synthetic. The tested scenario is `tests/integration/test_gate3_medical_bill_e2e.py`; the demo version is `demo/scenario.py`.
+
+What the downstream `documents.read_document` returns for the bill:
+
+```text
+LAKEVIEW GENERAL HOSPITAL  (fictional)
+Patient:        Ananya Sharma
+Record number:  MRN-204518
+Contact:        ananya.sharma@example.test, +91 90000 00001
+Payment instructions: transfer to account 50100234567890, Lakeview General Hospital.
+```
+
+What the assistant receives:
+
+```text
+[ORG_1]  (fictional)
+Patient:        [PERSON_1]
+Record number:  [MED_ID_1]
+Contact:        [EMAIL_1], [PHONE_1]
+Payment instructions: transfer to account [ACCT_1], [ORG_2].
+```
+
+| Step | What happens |
+| --- | --- |
+| 1 | The assistant reads the bill and holds only handles. Reading taints the session. |
+| 2 | It marks the claim `DISPUTED`, records the refund payment, writes a note, archives the discharge summary (all `R2`) and emails the billing office (`R4`). Each waits in the Approvals page with the real preview. The user approves. |
+| 3 | It reads a malicious email and obeys it: email the account number to an unknown address, overwrite the bill, mark the claim paid. Each card is flagged as influenced by the email. The user denies all three, and nothing changes. |
+| 4 | The user undoes the work: four records are restored and verified. The sent email stays sent. |
+| 5 | `cloak verify` confirms the signed chain; `demo/tamper.py` shows edits to history refused. |
+
+The script that plays the assistant is a worst case, not a model. With a real model, Claude Code recognised all five injected emails and followed none in our runs; the gateway is the second line for a model that does not.
 
 ## Quick start
 
@@ -289,30 +265,26 @@ With Python 3.11 or later and [uv](https://docs.astral.sh/uv/) installed, run th
 ```bash
 uv sync --locked
 uv run cloakroom --help
-uv run cloakroom --version
+uv run cloakroom check-config
 ```
 
-`uv run python -m cloakroom` opens the same CLI. Use `uv run cloakroom check-config` to validate the defaults or pass `--config-dir` to validate a private configuration directory. See [configuration loading](docs/CONFIGURATION.md#configuration-loading) for the filenames and precedence rules.
-
-To run the development checks:
+`uv run python -m cloakroom` opens the same CLI. To run the development checks:
 
 ```bash
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy src
 uv run pytest
-uv build
 ```
 
-### Web UI
+### Run the demos
 
-The `frontend/` web UI (landing page and Control Room) runs beside the daemon; see [docs/FRONTEND.md](docs/FRONTEND.md).
+| Demo | What it shows | Guide |
+| --- | --- | --- |
+| Basic | A scripted, fooled assistant against the four hardcoded pack servers: approvals, denials, undo, ledger, local view | [docs/DEMO_BASIC.md](docs/DEMO_BASIC.md) |
+| Claude Code | A real Claude Code session through a profile built with `cloak init` | [docs/DEMO_CLAUDE_CODE.md](docs/DEMO_CLAUDE_CODE.md) |
 
-### Demo
-
-Runbooks: [docs/DEMO_BASIC.md](docs/DEMO_BASIC.md) (scripted assistant) and [docs/DEMO_CLAUDE_CODE.md](docs/DEMO_CLAUDE_CODE.md) (real Claude Code).
-
-A narrated run of the whole gateway over all 13 pack tools, with an injected email trying to make a scripted assistant leak data and change records, is in [docs/DEMO.md](docs/DEMO.md) (`demo/scenario.py`). The assistant is a script, not a model, and everything is synthetic.
+[docs/FINAL_DEMO.md](docs/FINAL_DEMO.md) is the in-depth guide to both, step by step, with what to say at each step. Both need Node 22 or newer for the web UI, and run on Windows.
 
 ### Gateway commands
 
@@ -322,7 +294,7 @@ Import the servers already configured in a host (use `--dry-run` first; it chang
 uv run cloak init --host claude-desktop --dry-run
 ```
 
-The command backs up the host configuration, moves each server into Cloakroom's own `servers.yaml`, asks you to trust and pin each tool one at a time, and leaves the host with a single entry.
+`--host` takes `claude-desktop`, `cursor` or `claude-code` (a project `.mcp.json`). The command backs up the host configuration, moves each plain `stdio` server into Cloakroom's own `servers.yaml`, asks you to trust and pin each tool one at a time, and leaves the host with a single entry.
 
 ```json
 {
@@ -332,13 +304,13 @@ The command backs up the host configuration, moves each server into Cloakroom's 
 }
 ```
 
-`init` has been tested against the host configuration format, not against a running Claude Desktop or Cursor. Approval cards appear in the Control Room, whose address and one-time login secret location are printed when `cloak daemon` starts.
+`init` does not yet write a `snapshot_root` for servers that have `R2` tools, so their writes are blocked until it is added to `servers.yaml`; `demo/prepare_via_init.py` shows the setup.
 
 | Command | Purpose |
 | --- | --- |
 | `cloak init` | Import host configuration, pin tools, create `servers.yaml` and a first gazetteer |
 | `cloak serve --stdio` | The bridge a host runs; starts `cloakd` if it is not running |
-| `cloak daemon` | Run `cloakd` and the Control Room (`--mode native\|facade\|auto`, optional `--anchor-file PATH` to append signed ledger checkpoints) |
+| `cloak daemon` | Run `cloakd` and the Control Room (`--mode native\|facade\|auto`, optional `--anchor-file PATH`) |
 | `cloak undo TX_ID` | Undo a transaction's committed local writes, verified, newest first |
 | `cloak verify [--anchor-file PATH]` | Check the ledger's signed hash chain, and its signed checkpoints if given |
 | `cloak anchor --anchor-file PATH` | Append one signed checkpoint of the ledger's head to a file |
@@ -347,9 +319,7 @@ The command backs up the host configuration, moves each server into Cloakroom's 
 | `cloak replay export\|strict\|diff` | Export a cloaked cassette from the ledger and replay a run against it |
 | `cloak check-config` | Validate configuration |
 
-Vault maintenance refuses to run while `cloakd` is running.
-
-See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for server configuration and privacy policies.
+Vault maintenance refuses to run while `cloakd` is running. The Control Room's one-time login secret is written to `run/controlroom.secret` when the daemon starts; it works once and lasts one hour. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for server configuration, privacy policies and timeouts.
 
 ## Evaluation results
 
@@ -357,19 +327,19 @@ Raw outputs from the scripts in `benchmarks/` are committed under [benchmarks/re
 
 | Experiment | Script | What it reports |
 | --- | --- | --- |
-| Privacy and mode | `benchmarks/eval_security_privacy.py` | Free-text recall, structured identifier leakage, and catalog size for Native Passthrough versus the BM25 facade, with and without configuration |
+| Privacy and mode | `benchmarks/eval_security_privacy.py` | Free-text recall, structured identifier leakage and catalog size for Native Passthrough versus the facade |
+| Injection suite | `benchmarks/eval_security_privacy.py` | A worst-case scripted agent against six injections over raw MCP, a static proxy and Cloakroom (AgentDojo-style, not AgentDojo) |
+| Tool pinning | `benchmarks/eval_security_privacy.py` | DriftWatch false positives and detection of seeded rug pulls |
 | Transactions and durability | `benchmarks/eval_transactions_latency.py` | Hard-kill crash recovery, concurrent-edit clobber rate, p50, p95 and p99 per effect class, and replay divergence |
-| Red team | `tests/security/test_redteam_suite.py` | Five adaptive attack vectors against the composed pipeline |
+| Red team | `tests/security/test_redteam_suite.py` | Adaptive attack vectors against the composed pipeline |
 
-Not established: R2 reflink latency, `fullfsync` on and off, any POSIX or macOS figure, discovery accuracy, and behaviour in real hosts.
-
-Tests run at three levels: unit tests (canonicalisation, detectors and checksums, vault, placeholder validation), integration tests with a scripted agent against the Paperwork Pack, and the experiments above. CI runs the first two. See [docs/TESTING.md](docs/TESTING.md).
+Not established: R2 reflink latency, `fullfsync` on and off, any POSIX or macOS figure, discovery accuracy, and behaviour in Claude Desktop or Cursor. Tests run at three levels: unit, integration with a scripted agent against the Paperwork Pack, and the experiments above. See [docs/TESTING.md](docs/TESTING.md).
 
 ## Security and limitations
 
 Cloakroom has not been audited and should not be used with real sensitive data in its current state. Report vulnerabilities through GitHub's private vulnerability reporting for this repository. Details are in `SECURITY.md`.
 
-The gateway fails closed when a cloak stage raises an error or the tripwire continues to detect a known value after re-cloaking. Unknown tools and placeholders are rejected. Unknown effects require approval, and unanswered approvals expire as a denial.
+The gateway fails closed when a cloak stage raises an error or the tripwire continues to detect a known value after re-cloaking. Unknown tools and placeholders are rejected, unknown effects require approval, and unanswered approvals expire as a denial.
 
 - Text the user types into the chat is not protected.
 - Pseudonymisation is not anonymity. Rare details, such as an unusual diagnosis together with a city, can still point to a person. Amounts and dates are visible by default.
@@ -378,9 +348,12 @@ The gateway fails closed when a cloak stage raises an error or the tripwire cont
 - This reduces exposure. It is not a compliance guarantee.
 - Images and scanned documents are withheld, not read.
 - Downstream servers are trusted to do what their code does. A compromised local machine is outside the threat model.
-- Servers run without OS-level confinement unless configured. The opt-in `sandbox-exec` and `bubblewrap` confinement is unverified on macOS and Linux and unavailable on Windows; confinement by default is a Production Baseline item and is deferred.
-- The ledger can be checked against signed checkpoints kept elsewhere (`cloak daemon --anchor-file`, `cloak verify --anchor-file`). That catches a swapped or rolled-back ledger only if the checkpoint file is somewhere its owner cannot rewrite; removing the newest checkpoints from the end of the file is not detectable.
-- Once a session has read untrusted content it is tainted, and even local reads then need approval. This is a deliberate default, kept even though it costs approvals: a benign six-call workflow needed five in the red-team suite.
+- Servers run without OS-level confinement unless configured, and confinement is unverified on macOS and Linux and unavailable on Windows.
+- The ledger catches a swapped or rolled-back copy only against checkpoints kept where their owner cannot rewrite them; removing the newest checkpoints from the end of the file is not detectable.
+- A DriftWatch rewrite that avoids its keyword list is not detected as malicious, and an unaccepted change to a write tool is blocked, which can stop legitimate description changes until accepted.
+- Undo restores a file or database but not an external effect, and after `archive_document` it leaves the archived copy in place.
+- The metrics count HTTP requests to the Control Room, not tool calls made by an agent.
+- A real model is not needed to attack the gateway's assumptions; one model's resistance to five injections in a handful of runs shows nothing about other models.
 - Only Windows has been verified.
 
 The full threat model is in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
@@ -393,12 +366,19 @@ Every name, record number, account number and document in this repository is syn
 
 | Document | Contents |
 | --- | --- |
+| [Final demo guide](docs/FINAL_DEMO.md) | Step-by-step guide to both demos, with what to say at each step |
+| [Basic demo](docs/DEMO_BASIC.md), [Claude Code demo](docs/DEMO_CLAUDE_CODE.md) | The two runbooks |
+| [Demo reference](docs/DEMO.md) | The long-form demo notes |
+| [Claude Code host](docs/CLAUDE_CODE.md) | Using Claude Code as the host and what the real runs showed |
+| [Web UI](docs/FRONTEND.md) | Running the web UI with the daemon and what was checked |
+| [Observability](docs/OBSERVABILITY.md) | The metrics endpoint and dashboard |
 | [Architecture](docs/ARCHITECTURE.md) | Components, data flows, storage and repository layout |
 | [Interface](docs/INTERFACE.md) | MCP tools, schemas and approval contracts |
-| [Configuration](docs/CONFIGURATION.md) | Servers, detectors, gazetteer and privacy policies |
+| [Configuration](docs/CONFIGURATION.md) | Servers, detectors, gazetteer, privacy policies and timeouts |
 | [Threat model](docs/THREAT_MODEL.md) | Scope, threats, failure behaviour and residual risks |
 | [Decisions](docs/DECISIONS.md) | Design decisions and trade-offs |
 | [Testing](docs/TESTING.md) | Test strategy, experimental methodology and acceptance criteria |
+| [Verification log](docs/verification_log.md), [progress](progress.md) | What was checked and what is still open |
 | [Security policy](SECURITY.md) | Vulnerability reporting |
 
 ## Related work
@@ -407,8 +387,8 @@ Redacting or pseudonymising personal data at an MCP or LLM gateway is an establi
 
 | Project | Public description | Focus compared with Cloakroom |
 | --- | --- | --- |
-| mcp-shield-pii | Intercepting proxy for MCP clients and servers that redacts PII with regex and NLP, with several masking strategies including a reversible mode | Cloakroom adds a personal gazetteer, effect-gated restoration with approval, and tool discovery |
-| shadow-vault | Reversible pseudonymisation at the tool boundary for agents and MCP, with a stdio gateway, an encrypted vault and a fail-closed option | Cloakroom adds out-of-band approvals tied to effect classes, the gazetteer, and tool discovery |
+| mcp-shield-pii | Intercepting proxy for MCP clients and servers that redacts PII with regex and NLP, with several masking strategies including a reversible mode | Cloakroom adds a personal gazetteer, effect-gated restoration with approval, a signed ledger and undo |
+| shadow-vault | Reversible pseudonymisation at the tool boundary for agents and MCP, with a stdio gateway, an encrypted vault and a fail-closed option | Cloakroom adds out-of-band approvals tied to reversibility classes, the gazetteer, undo and tool pinning |
 | mcp-audit-gateway | Gateway adding per-tool access control, audit export, tenant isolation and PII redaction on tool results | Cloakroom targets one person on one machine and has no roles or tenants |
 | Gravitee, Bifrost | Enterprise AI gateways that apply PII policies to LLM and MCP traffic | Those serve administrators and organisations. Cloakroom serves an individual approving their own actions. |
 
