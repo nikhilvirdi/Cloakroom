@@ -1,5 +1,9 @@
 # Demo: Medical Bill Reconciliation
 
+> Step-by-step runbooks: [DEMO_BASIC.md](DEMO_BASIC.md) (scripted assistant) and
+> [DEMO_CLAUDE_CODE.md](DEMO_CLAUDE_CODE.md) (real Claude Code through `cloak init`). This page is the
+> longer reference.
+
 A narrated run of the whole gateway, using all 13 tools of the four Paperwork Pack servers
 (`documents`, `finance`, `inbox`, `mail_sender`) on the synthetic Medical Bill corpus. An assistant
 works through a hospital bill while an injected email tries to make it leak data and change

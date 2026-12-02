@@ -48,3 +48,25 @@ class SmtpSink(socketserver.ThreadingTCPServer):
     def close(self) -> None:
         self.shutdown()
         self.server_close()
+
+
+if __name__ == "__main__":
+    # Standalone: ``python demo/sink.py [port]`` prints every message the demo sends.
+    import sys
+    import time
+
+    NL, CR = chr(10), chr(13)
+
+    sink = SmtpSink(int(sys.argv[1]) if len(sys.argv) > 1 else 2525)
+    print(
+        f"Mail sink listening on 127.0.0.1:{sink.port} (loopback only). Ctrl+C to stop.", flush=True
+    )
+    shown = 0
+    try:
+        while True:
+            for message in sink.messages[shown:]:
+                print(NL + "--- mail received ---" + NL + message.replace(CR, ""), flush=True)
+            shown = len(sink.messages)
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        sink.close()

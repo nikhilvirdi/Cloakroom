@@ -310,6 +310,8 @@ The `frontend/` web UI (landing page and Control Room) runs beside the daemon; s
 
 ### Demo
 
+Runbooks: [docs/DEMO_BASIC.md](docs/DEMO_BASIC.md) (scripted assistant) and [docs/DEMO_CLAUDE_CODE.md](docs/DEMO_CLAUDE_CODE.md) (real Claude Code).
+
 A narrated run of the whole gateway over all 13 pack tools, with an injected email trying to make a scripted assistant leak data and change records, is in [docs/DEMO.md](docs/DEMO.md) (`demo/scenario.py`). The assistant is a script, not a model, and everything is synthetic.
 
 ### Gateway commands
