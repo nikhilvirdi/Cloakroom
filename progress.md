@@ -352,7 +352,7 @@ All four Stage 0 Pre-Flight alignment decisions have been documented in `docs/ve
 | **Paperwork pack and corpus** (`packs/paperwork/`, `data/synthetic/medical_bill/`) | COMPLETE (B-02, B-06): documents, finance, inbox, mail_sender; narrated demo over all 13 tools in `demo/` | None |
 | **CLI** (`cli.py`) | COMPLETE (C-04, B-09): `init`, `serve --stdio`, `daemon`, `undo`, `verify`, `anchor`, `key`, `vault`, `replay`, `check-config` | POSIX verification |
 | **Replay** (`replay/`) | COMPLETE (B-07): cassette export, Strict and Diff | Live replay deferred |
-| **Evaluation** (`benchmarks/`, `tests/security/`) | COMPLETE (A-06, A-07, B-07); results committed in `benchmarks/results/` | Results are being regenerated after the Stage 5 changes |
+| **Evaluation** (`benchmarks/`, `tests/security/`) | COMPLETE (A-06, A-07, B-07); results committed in `benchmarks/results/`, regenerated post-Stage 5 | None |
 | **Gazetteer contacts file ingestion** | Config validated; not loaded | Parse external contacts files (for example `.vcf`) |
 | **Optional NLP name detection** | Documented in `README.md` | Optional Presidio / spaCy integration |
 
@@ -360,7 +360,7 @@ All four Stage 0 Pre-Flight alignment decisions have been documented in `docs/ve
 
 ## Next Steps
 
-On `feature/post-stage5` (not yet merged): the DriftWatch gaps are fixed and the demo scenario is built; the benchmark results are still to be regenerated on the final code, with the machine otherwise idle. After that, before any release to `main`: run the Linux and macOS checks (symlinks, reflink, peer credentials, Unix-socket IPC, OS confinement enforcement and the sandbox-escape test) on a POSIX host, and revisit B-10 once the new frontend lands. Live replay is deferred.
+On `feature/post-stage5` (not yet merged): the DriftWatch gaps are fixed and the demo scenario is built; the benchmark results in `benchmarks/results/` are regenerated on that code. After that, before any release to `main`: run the Linux and macOS checks (symlinks, reflink, peer credentials, Unix-socket IPC, OS confinement enforcement and the sandbox-escape test) on a POSIX host, and revisit B-10 once the new frontend lands. Live replay is deferred.
 
 ---
 

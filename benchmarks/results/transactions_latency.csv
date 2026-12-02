@@ -1,11 +1,11 @@
 setting,class,n,p50_ms,p95_ms,p99_ms,status
-synchronous=FULL,R0,100,186.379,230.329,241.952,measured
-synchronous=FULL,R2_encrypted_copy,100,231.529,337.638,421.729,measured
-synchronous=FULL,R4,100,270.201,354.470,390.359,measured
+synchronous=FULL,R0,100,142.443,178.657,193.619,measured
+synchronous=FULL,R2_encrypted_copy,100,164.067,182.827,269.955,measured
+synchronous=FULL,R4,100,187.972,229.338,323.258,measured
 synchronous=FULL,R2_reflink,,,,,NOT ESTABLISHED
-synchronous=OFF (not production),R0,100,169.762,284.737,382.790,measured
-synchronous=OFF (not production),R2_encrypted_copy,100,210.210,244.682,312.222,measured
-synchronous=OFF (not production),R4,100,233.296,265.558,286.087,measured
+synchronous=OFF (not production),R0,100,145.331,220.911,372.666,measured
+synchronous=OFF (not production),R2_encrypted_copy,100,158.063,245.701,264.759,measured
+synchronous=OFF (not production),R4,100,177.393,223.563,356.922,measured
 synchronous=OFF (not production),R2_reflink,,,,,NOT ESTABLISHED
 fullfsync=ON,all,,,,,NOT ESTABLISHED
 fullfsync=OFF,all,,,,,NOT ESTABLISHED
