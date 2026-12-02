@@ -170,7 +170,7 @@ Built on one branch (`feature/stage5-hardening`) and merged into `integration` w
 - *Benchmark noise.* One post-B-08 benchmark run showed R4 slower than before (405 ms p50) and could not be reproduced; single-run latency figures on this machine need caution. Latency still rises slowly with history through the vault's issued-handle root.
 - *Live replay* through the pipeline is deferred by the user's decision.
 - *B-10* is deferred until the new frontend lands.
-- Not yet done: a demo scenario that exercises all 13 pack tools through the gateway.
+- *Demo scenario: BUILT on `feature/post-stage5`, not yet merged.* `demo/scenario.py` (how to run it: `docs/DEMO.md`) drives all 13 pack tools through the real daemon in four phases: read-only looks, the real work (5 approvals), an attack from an injected email (3 denials), and undo plus ledger verification. Run for real against a live daemon in `--auto` mode and pinned by `tests/integration/test_demo_scenario.py`. The assistant is a script, not a model; the Control Room sign-in by hand has not been checked end to end by me (the login page loads without error, but reading the secret was blocked).
 
 ---
 
@@ -349,7 +349,7 @@ All four Stage 0 Pre-Flight alignment decisions have been documented in `docs/ve
 | **Gateway, client pool, shim** (`gateway/`) | COMPLETE (B-04); opt-in OS confinement (B-09) | Confinement enforcement unverified on macOS and Linux |
 | **Tool discovery** (`discovery/`) | COMPLETE (A-05): BM25 facade, opt-in with `--mode facade` | Large-catalog accuracy not established |
 | **Control Room** (`controlroom/`) | COMPLETE (B-05): four views, escaped SSE UI | B-10 UI polish deferred; a new frontend is being built separately |
-| **Paperwork pack and corpus** (`packs/paperwork/`, `data/synthetic/medical_bill/`) | COMPLETE (B-02, B-06): documents, finance, inbox, mail_sender | Demo covering all 13 tools not yet built |
+| **Paperwork pack and corpus** (`packs/paperwork/`, `data/synthetic/medical_bill/`) | COMPLETE (B-02, B-06): documents, finance, inbox, mail_sender; narrated demo over all 13 tools in `demo/` | None |
 | **CLI** (`cli.py`) | COMPLETE (C-04, B-09): `init`, `serve --stdio`, `daemon`, `undo`, `verify`, `anchor`, `key`, `vault`, `replay`, `check-config` | POSIX verification |
 | **Replay** (`replay/`) | COMPLETE (B-07): cassette export, Strict and Diff | Live replay deferred |
 | **Evaluation** (`benchmarks/`, `tests/security/`) | COMPLETE (A-06, A-07, B-07); results committed in `benchmarks/results/` | Results are being regenerated after the Stage 5 changes |
@@ -360,7 +360,7 @@ All four Stage 0 Pre-Flight alignment decisions have been documented in `docs/ve
 
 ## Next Steps
 
-In progress on `feature/post-stage5`: regenerate the benchmark results, fix the DriftWatch gaps, and build a demo scenario that uses all 13 pack tools. After that, before any release to `main`: run the Linux and macOS checks (symlinks, reflink, peer credentials, Unix-socket IPC, OS confinement enforcement and the sandbox-escape test) on a POSIX host, and revisit B-10 once the new frontend lands. Live replay is deferred.
+On `feature/post-stage5` (not yet merged): the DriftWatch gaps are fixed and the demo scenario is built; the benchmark results are still to be regenerated on the final code, with the machine otherwise idle. After that, before any release to `main`: run the Linux and macOS checks (symlinks, reflink, peer credentials, Unix-socket IPC, OS confinement enforcement and the sandbox-escape test) on a POSIX host, and revisit B-10 once the new frontend lands. Live replay is deferred.
 
 ---
 
