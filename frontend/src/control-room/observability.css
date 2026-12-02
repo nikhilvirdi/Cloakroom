@@ -1,0 +1,50 @@
+.cr-obs-series {
+  display: grid;
+  gap: 6px;
+  margin-top: 14px;
+}
+
+.cr-obs-series li {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) minmax(70px, auto);
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cr-obs-series time {
+  color: var(--cr-quiet);
+}
+
+.cr-obs-series small {
+  color: var(--cr-subtle);
+}
+
+.cr-obs-series progress {
+  width: 100%;
+  height: 8px;
+  appearance: none;
+  border: 0;
+  background: rgb(255 255 255 / 7%);
+}
+
+.cr-obs-series progress::-webkit-progress-bar {
+  background: rgb(255 255 255 / 7%);
+}
+
+.cr-obs-series progress::-webkit-progress-value {
+  background: var(--cr-accent);
+}
+
+.cr-obs-series progress::-moz-progress-bar {
+  background: var(--cr-accent);
+}
+
+.cr-obs-request {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  gap: 4px 10px;
+  align-items: start;
+  padding: 9px 8px;
+}

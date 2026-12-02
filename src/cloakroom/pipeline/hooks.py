@@ -6,9 +6,14 @@ here, in the composition root, and satisfy the Control Room's structural hook pr
 
 from __future__ import annotations
 
+import re
+
 from cloakroom.controlroom.hooks import CardContext, PinDrift
 from cloakroom.pipeline.orchestrator import Pipeline
 from cloakroom.ports import ApprovalChallenge, DeclassificationGrant, TaintSource
+from cloakroom.vault.engine import VaultEngine
+
+_HANDLE = re.compile(r"\[([A-Z_]+)_[0-9]+\]")
 
 
 class PipelineTaintControl:
@@ -39,6 +44,28 @@ class PipelinePinSource:
 
     def drifts(self) -> tuple[PinDrift, ...]:
         return self._pipeline.pin_drifts()
+
+
+class PipelineDecloaker:
+    """The operator's local view: turn one handle back into the value the vault holds.
+
+    Only the operator's Control Room calls this, for display on this machine. A ``SECRET``
+    handle is refused here as well as in the Control Room, and a handle the vault no longer
+    holds, or never issued to that session, gives ``None``, never a guess. The read is the
+    vault's own session-scoped one, so a handle is only shown for the session that owns it.
+    """
+
+    def __init__(self, vault: VaultEngine) -> None:
+        self._vault = vault
+
+    def reveal(self, session_id: str, token: str) -> str | None:
+        match = _HANDLE.fullmatch(token)
+        if match is None or match.group(1) == "SECRET":
+            return None
+        try:
+            return self._vault.reveal_issued(session_id, token)
+        except Exception:
+            return None
 
 
 class PipelineRollbackNotifier:

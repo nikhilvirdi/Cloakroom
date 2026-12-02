@@ -20,7 +20,13 @@ from cloakroom.errors import UnknownHandleError, VaultError
 from cloakroom.observability import Event, LogLevel, log_event
 from cloakroom.ports.types import HandleMetadata, VaultRevision
 from cloakroom.ports.vault import VaultAllocationPlan
-from cloakroom.vault.hydrator import _InvalidPlaceholder, _occurrences, _tier, restore_local
+from cloakroom.vault.hydrator import (
+    _InvalidPlaceholder,
+    _occurrences,
+    _tier,
+    restore_issued,
+    restore_local,
+)
 from cloakroom.vault.storage import (
     EXACT_CANONICAL_VERSION,
     SCALAR_CANONICAL_VERSION,
@@ -250,6 +256,10 @@ class VaultEngine(_TypedMinter[VaultStorage]):
             validate_arguments=validate_arguments,
             is_path_permitted=is_path_permitted,
         )
+
+    def reveal_issued(self, session_id: str, token: str) -> str | None:
+        """Operator-only: one handle issued to ``session_id`` as its real value, or ``None``."""
+        return restore_issued(self._storage, session_id, token)
 
     def is_current_generation(self, generation_id: str) -> bool:
         return self._storage.is_current_generation(generation_id)

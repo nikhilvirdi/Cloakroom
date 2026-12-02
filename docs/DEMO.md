@@ -29,6 +29,19 @@ uv run python demo/prepare.py
 Builds a throwaway profile in `.demo/` (configuration, a copy of the corpus, the curated tool
 bindings). Run it again at any time to reset everything.
 
+**Or build it the way a user would, through `cloak init`:**
+
+```powershell
+uv run python demo/prepare_via_init.py
+```
+
+This writes a Cursor-format host file naming the four servers, runs `cloak init` on it (it shows each
+tool and pin and answers yes to all 13), then adds what `init` does not write: the snapshot folders
+that make writes undoable, the demo privacy policy and gazetteer, and long approval timeouts. Use
+it when you want to show the onboarding step; the rest of the demo is identical. Without the
+snapshot folders every R2 write is blocked after approval, so do not skip that step if you set the
+profile up by hand.
+
 ```powershell
 uv run python -m cloakroom daemon --root .demo/cloak --config-dir .demo/config
 ```
@@ -42,7 +55,7 @@ uv run python demo/scenario.py
 This starts the scenario and a loopback mail sink. It pauses at every approval card until a
 person decides it.
 
-**Sign in to the Control Room** at `http://127.0.0.1:8765/`. Type that address into the browser's
+**Sign in to the Control Room** at `http://127.0.0.1:8765/` (the built-in page; for the new web UI see `docs/FRONTEND.md` and use `http://localhost:8765/`). Type that address into the browser's
 address bar yourself (opening it from a link or another page is refused as a cross-site request),
 then paste the single line from `.demo\cloak\run\controlroom.secret`. The secret works once and
 expires after ten minutes, so sign in just before you start the scenario.

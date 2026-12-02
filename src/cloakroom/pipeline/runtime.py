@@ -35,6 +35,7 @@ from cloakroom.ledger.anchoring import FileAnchor, PeriodicAnchorer
 from cloakroom.pipeline.compose import Composed, compose_pipeline
 from cloakroom.pipeline.hooks import (
     LateCardContext,
+    PipelineDecloaker,
     PipelinePinSource,
     PipelineRollbackNotifier,
     PipelineTaintControl,
@@ -167,6 +168,7 @@ class CloakdRuntime:
                     bus,
                     taint=PipelineTaintControl(pipeline),
                     pins=PipelinePinSource(pipeline),
+                    decloak=PipelineDecloaker(composed.vault),
                     notifier=PipelineRollbackNotifier(pipeline),
                 )
                 self.control_room = build_control_room(

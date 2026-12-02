@@ -1,26 +1,62 @@
 import { createBrowserRouter } from 'react-router';
-import { AppShell } from '@/components/layout/AppShell';
-import { NAV_ROUTES } from '@/config/navigation';
-import { OverviewPage } from '@/features/overview/OverviewPage';
-import { ModulePlaceholderPage, NotFoundPage } from '@/pages/ModulePlaceholderPage';
+import { NotFoundPage } from '@/pages/NotFoundPage';
+import { HomePage } from '@/pages/HomePage';
+import { ControlRoomLayout } from '@/control-room/ControlRoomLayout';
+import { ApprovalsPage } from '@/control-room/ApprovalsPage';
+import {
+  APPROVALS_PATH,
+  CONTROL_ROOM_PATH,
+  OBSERVABILITY_PATH,
+  SECURITY_PATH,
+} from '@/config/links';
+import { LegacyControlRoomRedirect } from './LegacyControlRoomRedirect';
+
+const openingWorkspace = (
+  <p className="cr-small" role="status">
+    Opening Control Room…
+  </p>
+);
 
 export const router = createBrowserRouter([
   {
     path: '/',
-    element: <AppShell />,
+    element: <HomePage />,
+  },
+  {
+    element: <ControlRoomLayout />,
     children: [
       {
-        index: true,
-        element: <OverviewPage />,
+        path: CONTROL_ROOM_PATH,
+        lazy: async () => ({
+          Component: (await import('@/control-room/ActivityPage')).ActivityPage,
+        }),
+        hydrateFallbackElement: openingWorkspace,
       },
-      ...NAV_ROUTES.filter((route) => !route.implemented).map((route) => ({
-        path: route.path.slice(1),
-        element: <ModulePlaceholderPage route={route} />,
-      })),
+      { path: APPROVALS_PATH, element: <ApprovalsPage /> },
       {
-        path: '*',
-        element: <NotFoundPage />,
+        path: OBSERVABILITY_PATH,
+        lazy: async () => ({
+          Component: (await import('@/control-room/ObservabilityPage')).ObservabilityPage,
+        }),
+        hydrateFallbackElement: openingWorkspace,
+      },
+      {
+        path: SECURITY_PATH,
+        lazy: async () => ({ Component: (await import('@/control-room/SecurityPage')).default }),
+        hydrateFallbackElement: openingWorkspace,
       },
     ],
+  },
+  {
+    path: '/transactions',
+    element: <LegacyControlRoomRedirect path={CONTROL_ROOM_PATH} view="transactions" />,
+  },
+  {
+    path: '/integrations',
+    element: <LegacyControlRoomRedirect path={SECURITY_PATH} view="servers-tools" />,
+  },
+  {
+    path: '*',
+    element: <NotFoundPage />,
   },
 ]);
