@@ -38,6 +38,7 @@ from cloakroom.controlroom.hooks import (
     RollbackNotifier,
     TaintControl,
 )
+from cloakroom.controlroom.observability import MetricsRecorder, register_observability
 from cloakroom.errors import CloakroomError
 from cloakroom.ports import (
     DeclassificationGrant,
@@ -120,6 +121,7 @@ class ControlRoomDeps:
     pins: PinSource | None = None
     decloak: Decloaker | None = None
     notifier: RollbackNotifier | None = None
+    metrics: MetricsRecorder | None = None
 
 
 def entry_view(entry: WalEntry) -> dict[str, Any]:
@@ -200,6 +202,7 @@ def create_app(
         return session
 
     guard = Depends(operator)
+    register_observability(app, deps.metrics or MetricsRecorder(), operator)
 
     # -- static shell (carries no data, so it needs no session) ---------------------------------
 
