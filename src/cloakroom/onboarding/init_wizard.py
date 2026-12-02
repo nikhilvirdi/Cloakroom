@@ -62,6 +62,7 @@ class OnboardingError(CloakroomError):
 class HostKind(StrEnum):
     CLAUDE_DESKTOP = "claude-desktop"
     CURSOR = "cursor"
+    CLAUDE_CODE = "claude-code"
 
 
 def default_host_config_path(
@@ -70,11 +71,19 @@ def default_host_config_path(
     platform: str | None = None,
     environ: Mapping[str, str] | None = None,
     home: Path | None = None,
+    cwd: Path | None = None,
 ) -> Path:
-    """Where each supported host keeps its MCP server list."""
+    """Where each supported host keeps its MCP server list.
+
+    Claude Code's project file is ``.mcp.json`` in the project directory. Its user-level list lives
+    in ``~/.claude.json``, which also holds unrelated state, so it is never the default; pass it with
+    ``--host-config`` if you want it.
+    """
     platform = sys.platform if platform is None else platform
     environ = os.environ if environ is None else environ
     home = Path.home() if home is None else home
+    if kind is HostKind.CLAUDE_CODE:
+        return (Path.cwd() if cwd is None else cwd) / ".mcp.json"
     if kind is HostKind.CURSOR:
         return home / ".cursor" / "mcp.json"
     if platform == "win32":
@@ -279,7 +288,13 @@ class InitWizard:
 
     @staticmethod
     def _gateway_entry(host: HostKind) -> dict[str, Any]:
-        return {"command": "cloak", "args": ["serve", "--stdio", "--host", host.value]}
+        entry: dict[str, Any] = {
+            "command": "cloak",
+            "args": ["serve", "--stdio", "--host", host.value],
+        }
+        if host is HostKind.CLAUDE_CODE:
+            entry = {"type": "stdio", **entry}  # Claude Code writes the transport explicitly
+        return entry
 
     def _read_host(self, path: Path) -> dict[str, Any]:
         text = _read_text(path)
@@ -332,6 +347,8 @@ class InitWizard:
         if type(entry) is not dict:
             return "it is not a command entry"
         extra = set(entry) - _SUPPORTED_ENTRY_KEYS
+        if entry.get("type") == "stdio":
+            extra.discard("type")  # the default transport, written out; http and sse stay put
         if extra:
             return "it uses settings Cloakroom does not manage: " + ", ".join(sorted(extra))
         command, args, env = entry.get("command"), entry.get("args", []), entry.get("env", {})

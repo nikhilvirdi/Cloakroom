@@ -721,6 +721,35 @@ async def test_cursor_gets_its_own_gateway_profile(env: Env) -> None:
     assert env.host()["mcpServers"]["cloakroom"]["args"][-1] == "cursor"
 
 
+@pytest.mark.asyncio
+async def test_claude_code_uses_its_project_file_and_a_typed_gateway_entry(env: Env) -> None:
+    assert default_host_config_path(HostKind.CLAUDE_CODE, cwd=Path("/work/app")) == Path(
+        "/work/app/.mcp.json"
+    )
+    host = env.host()
+    host["mcpServers"] = {
+        "documents": {"type": "stdio", "command": "python", "args": ["d.py"]},
+        "remote": {"type": "http", "url": "https://example.test/mcp"},
+        "legacy": {"type": "sse", "command": "x"},
+    }
+    host["somethingElse"] = {"kept": True}
+    env.host_config.write_text(json.dumps(host), encoding="utf-8")
+    wiz, _, _ = make(env, answers([True]), {"documents": [READ]})
+    report = await wiz.run(
+        env.host_config, host=HostKind.CLAUDE_CODE, config_dir=env.config_dir, runtime=env.runtime
+    )
+    assert report.migrated == ["documents"]
+    assert set(report.skipped) == {"remote", "legacy"}, "only plain stdio entries move"
+    written = env.host()
+    assert written["mcpServers"]["cloakroom"] == {
+        "type": "stdio",
+        "command": "cloak",
+        "args": ["serve", "--stdio", "--host", "claude-code"],
+    }
+    assert written["somethingElse"] == {"kept": True}, "unrelated keys are preserved"
+    assert set(written["mcpServers"]) == {"cloakroom", "remote", "legacy"}
+
+
 # -- console and keychain adapters ---------------------------------------------------------------------------------
 
 

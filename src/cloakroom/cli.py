@@ -51,7 +51,9 @@ def _build_parser() -> _Parser:
     )
 
     init = commands.add_parser("init", help="move a host's MCP servers behind the gateway")
-    init.add_argument("--host", choices=("claude-desktop", "cursor"), default="claude-desktop")
+    init.add_argument(
+        "--host", choices=("claude-desktop", "cursor", "claude-code"), default="claude-desktop"
+    )
     init.add_argument("--host-config", metavar="PATH", help="the host's MCP configuration file")
     init.add_argument("--config-dir", metavar="PATH", help="Cloakroom configuration directory")
     init.add_argument("--curated-bindings", metavar="PATH", help="curated bindings to apply")
